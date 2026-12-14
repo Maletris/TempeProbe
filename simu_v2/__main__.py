@@ -1,0 +1,51 @@
+from argparse import ArgumentParser
+from decimal import Decimal, DecimalException
+from importlib.util import find_spec
+from pathlib import Path
+
+from .controller import Experiment
+from .view import preview
+
+
+def seconds(ms: str) -> float:
+    try:
+        return float(Decimal(ms) / 1000)
+    except DecimalException as exc:
+        raise ValueError("Invalid time in milliseconds") from exc
+
+
+def main() -> None:
+    parser = ArgumentParser(prog="simu-v2", allow_abbrev=False,
+                            description="Prepare a CPU experiment without generating a movie.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preview", action="store_true", help="Print the effective settings as JSON (default)")
+    mode.add_argument("--suggest-out", action="store_true", help="Print only the suggested batch path")
+    mode.add_argument("--out", type=Path, help="Confirm a new batch directory and save only config.json")
+    parser.add_argument("--config", type=Path, help="JSON scene settings; CLI overrides take precedence")
+    parser.add_argument("--frames", type=int, help="Number of acquired frames")
+    parser.add_argument("--exposure-ms", type=seconds, help="Exposure time in milliseconds")
+    parser.add_argument("--frame-interval-ms", type=seconds, help="Start-to-start interval in milliseconds")
+    parser.add_argument("--seed", type=int, help="Nonnegative master seed")
+    parser.add_argument("--temperature-c", type=float, help="Sample temperature in Celsius")
+    parser.add_argument("--medium", help="Liquid identifier")
+    parser.add_argument("--diameter-nm", type=float, help="Hydrodynamic diameter in nm")
+    args = parser.parse_args()
+    missing = [name for name in ("numpy", "h5py") if find_spec(name) is None]
+    if missing:
+        parser.error(f"Missing CPU dependencies: {', '.join(missing)}. Install with python -m pip install .")
+    try:
+        experiment = Experiment.load(
+            args.config, frame_count=args.frames, exposure_s=args.exposure_ms,
+            frame_interval_s=args.frame_interval_ms, seed=args.seed, temperature_c=args.temperature_c,
+            medium=args.medium, diameter_nm=args.diameter_nm,
+        )
+        if args.out is not None:
+            print(f"Prepared configuration only: {experiment.prepare_batch(args.out)}")
+        else:
+            print(experiment.suggest_out() if args.suggest_out else preview(experiment))
+    except (OSError, ValueError, TypeError, OverflowError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()
