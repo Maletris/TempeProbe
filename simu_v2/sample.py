@@ -99,11 +99,10 @@ class Sample:
         if finite("fixed_concentration_um3", self.concentration_um3) < 0:
             raise ValueError("fixed_concentration_um3 must be nonnegative")
         span = self.motion_span_um
-        if not isinstance(span, (list, tuple)) or len(span) != 3:
+        if not isinstance(span, tuple) or len(span) != 3:
             raise ValueError("motion_span_um requires three XYZ dimensions")
         for side in span:
             positive("motion_span_um", side)
-        object.__setattr__(self, "motion_span_um", tuple(span))
         positive("motion volume", math.prod(span))
         finite("expected_particles", self.expected_particles)
         positive("theoretical_D_um2_s", self.diffusion_um2_s)
