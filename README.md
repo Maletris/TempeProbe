@@ -1,6 +1,6 @@
 # Simu_v2 · CPU 实验准备
 
-工单 01 提供独立安装、参数和批次目录预览、配置确认，以及按稳定索引派生随机流。无需 Fiji 或旧版 Simu。此版本不生成轨迹或影片，不计算黏度、理论 D 或连接门限。
+提供独立安装、物性与批次预览、连接距离预算、配置确认和按稳定索引派生的随机流。无需 Fiji 或旧版 Simu。此版本不生成运动轨迹或影片，不执行检测、连接或温扫。
 
 ## 安装和只读预览
 
@@ -10,12 +10,13 @@
 conda run -n Tempe --no-capture-output python -m pip install -e '.[test]'
 conda run -n Tempe --no-capture-output python -m simu_v2 --help
 conda run -n Tempe --no-capture-output python -m simu_v2 --preview
+conda run -n Tempe --no-capture-output python -m simu_v2 --suggest-gates
 conda run -n Tempe --no-capture-output python -m simu_v2 --frames 3 --exposure-ms 50 --frame-interval-ms 51.175 --seed 42
 ```
 
 安装声明锁定 NumPy 1.26.4、h5py 3.14.0 和测试依赖 pytest 9.2.0。激活环境后也可直接用 `simu-v2`。不指定操作时默认输出预览 JSON，不创建批次。默认 1,000 帧、10 ms 曝光、10 ms 帧周期、主种子 20261207，总时长 10 s。上例的正常曝光间隙为 1.175 ms，观测时长为 0.15235 s，最后一次曝光结束后不再算额外间隙。
 
-预览中的 `config` 是可重新载入的配置；`timing` 为计算结果，`suggested_out` 为相对当前工作目录的路径。`--config` 可指定 UTF-8 JSON，优先级为命令行覆盖项 > 文件 > 内置默认值。例如：
+预览中的 `config` 是可重新载入的配置，`timing`、`geometry`、`sample` 和 `tracking_gate_budget` 是计算结果，`suggested_out` 为相对当前工作目录的路径。`--config` 可指定 UTF-8 JSON，优先级为命令行覆盖项 > 文件 > 内置默认值。例如：
 
 ```json
 {
@@ -23,15 +24,36 @@ conda run -n Tempe --no-capture-output python -m simu_v2 --frames 3 --exposure-m
     "temperature_c": 25,
     "medium": "water",
     "diameter_nm": 200,
+    "motion_span_um": [100, 100, 40],
+    "fixed_concentration_um3": 0.025,
+    "fov_um": 50,
+    "pixels": 417,
     "frame_count": 3,
     "exposure_s": 0.05,
     "frame_interval_s": 0.051175,
     "seed": 42
-  }
+  },
+  "particle_intensity": {"distribution": "gaussian", "mean": 100000, "std": 1000},
+  "tracking": {"radius_um": 0.24, "threshold": 500, "edge_margin_um": 0.5,
+               "link_um": null, "gap_um": null}
 }
 ```
 
-文件时长用秒，命令行用毫秒。曝光必须为正且不超过帧周期。帧数为正整数，种子为非负整数。温度、介质标识和粒径用于命名，介质支持 `water` 或 `cyclohexane`。不接受重复或未知字段。本阶段不直接读取旧项目的完整相机和成像配置。
+文件时长用秒，命令行用毫秒。曝光必须为正且不超过帧周期。帧数为正整数，种子为非负整数。不接受重复或未知字段，也不接受密度试片、目标面密度、目标 SNR 或旧项目的完整成像配置。
+
+## 样品、标尺与门限
+
+- `--medium water` 使用 IAPWS SR6-08 式 7（0.1 MPa，−20 至 110 °C 的液态水关联式，含亚稳区）；`cyclohexane` 使用 DOI 10.1007/s10765-024-03453-w 式 1，本项目限 7 至 75 °C。温度输入为 °C，预览给出 K、动力黏度 Pa·s、适用温区与来源。此处是黏度计算范围，不是实机测温标定范围。
+- `--diameter-nm` 为水动力直径。按 Stokes–Einstein 计算 D。25 °C 的水、200 nm 对应约 0.000890 Pa·s 和 2.454 µm²/s。`--brightness-mean` 与 `--brightness-std` 是排除负值前的高斯参数，单位光子/粒/秒；均值非负、标准差为正，不改变 D。
+- `--motion-span-um X Y Z` 指三个完整边长。三维数浓度 `--concentration-um3` 乘体积得到预计粒数，不是每帧固定粒数或检出点数。默认预计 10,000 粒，零浓度用于空场。
+- 相机居中，`--fov-um` 除以 `--pixels` 得到标尺；可用 `--pixel-um` 校验，默认 50/417 µm/px 不能用四舍五入的 0.12 代替。`--edge-margin-um` 为每侧内缩量，默认 0.5 µm，分析边长 49 µm。视野和分析范围不改变运动窗口。
+- `--suggest-gates` 只打印预算。帧步 m=1、2 分别用于相邻连接和跨过一个未检出帧。均匀曝光下，预算为 √[−ln(1−p) × (4D(mΔ−T/3)+2σ²)]，Δ 为帧周期，T 为曝光时长，p=0.99，假定二维定位 RMSE σ=0.029 µm。这是位移覆盖预算，**不是已验证的连接正确率**。
+- `--link-um`、`--gap-um` 可独立覆盖，不改变 LoG 半径和阈值。`automatic_um` 仍列出原建议，`source` 标注来源。快照用 `null` 保留自动选择，修改条件后重新计算。实际变温运行前须按项目门限规则逐温度验证。
+
+```powershell
+conda run -n Tempe --no-capture-output python -m simu_v2 --preview --medium cyclohexane --concentration-um3 0.01
+conda run -n Tempe --no-capture-output python -m simu_v2 --suggest-gates --link-um 0.7
+```
 
 ## 批次确认
 

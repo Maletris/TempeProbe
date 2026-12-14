@@ -134,3 +134,164 @@ def test_batch_confirmation_requires_unambiguous_input(tmp_path):
     assert duplicate.returncode == 2 and "seed" in duplicate.stderr
     assert abbreviated.returncode == 2
     assert list(tmp_path.iterdir()) == [config]
+
+
+@pytest.mark.parametrize("medium,temp,diameter,limits,viscosity,diffusion", [
+    ("water", 25, 200, [-20, 110], 0.00088999677, 2.453740),
+    ("water", 25, 100, [-20, 110], 0.00088999677, 4.907480),
+    ("cyclohexane", 25, 200, [7, 75], 0.00088282705, 2.473668),
+    ("cyclohexane", 35, 100, [7, 75], 0.00075206757, 6.002297),
+])
+def test_sample_reference_points(tmp_path, medium, temp, diameter, limits, viscosity, diffusion):
+    result = cli(tmp_path, "--medium", medium, "--temperature-c", str(temp), "--diameter-nm", str(diameter))
+    assert result.returncode == 0, result.stderr
+    sample = json.loads(result.stdout)["sample"]
+    assert sample["temperature_k"] == pytest.approx(temp + 273.15)
+    assert sample["viscosity_range_c"] == limits
+    assert sample["viscosity_pa_s"] == pytest.approx(viscosity, rel=1e-6)
+    assert sample["theoretical_D_um2_s"] == pytest.approx(diffusion, rel=1e-6)
+    assert sample["expected_particles"] == 10_000
+    assert not list(tmp_path.iterdir())
+
+
+def test_sample_changes_count_without_changing_diffusion(tmp_path):
+    config = tmp_path / "sample.json"
+    config.write_text(json.dumps({
+        "scene": {"fixed_concentration_um3": 0.1, "motion_span_um": [20, 30, 40]},
+        "particle_intensity": {"mean": 50000, "std": 300},
+    }))
+    result = cli(tmp_path, "--config", str(config))
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert data["sample"]["expected_particles"] == 2400
+    assert data["sample"]["theoretical_D_um2_s"] == pytest.approx(2.45374)
+    assert data["config"]["particle_intensity"] == {"distribution": "gaussian", "mean": 50000, "std": 300}
+    dark = cli(tmp_path, "--config", str(config), "--concentration-um3", "0",
+               "--motion-span-um", "10", "15", "20", "--brightness-mean", "90000", "--brightness-std", "400")
+    changed = json.loads(dark.stdout)
+    assert changed["sample"]["expected_particles"] == 0
+    assert changed["config"]["scene"]["motion_span_um"] == [10, 15, 20]
+    assert changed["config"]["particle_intensity"] == {"distribution": "gaussian", "mean": 90000, "std": 400}
+    assert changed["sample"]["theoretical_D_um2_s"] == data["sample"]["theoretical_D_um2_s"]
+
+
+@pytest.mark.parametrize("config", [
+    {"scene": {"temperature_c": -20.01}}, {"scene": {"temperature_c": 110.01}},
+    {"scene": {"medium": "cyclohexane", "temperature_c": 6.99}},
+    {"scene": {"medium": "cyclohexane", "temperature_c": 75.01}},
+    {"scene": {"motion_span_um": [100, 100, 0]}}, {"scene": {"motion_span_um": [1, 2]}},
+    {"scene": {"motion_span_um": [1e200, 1e200, 1]}}, {"scene": {"fixed_concentration_um3": -1}},
+    {"scene": {"fixed_concentration_um3": True}}, {"scene": {"diameter_nm": 5e-324}},
+    {"scene": {"target_detected_density_um2": 1}}, {"density_lookup": {}},
+    {"camera": {"target_snr": 10}}, {"particle_intensity": {"distribution": "uniform"}},
+    {"particle_intensity": {"std": 0}}, {"particle_intensity": {"std": -1}},
+    {"particle_intensity": {"mean": -1}}, {"particle_intensity": {"std": float("nan")}},
+])
+def test_reject_invalid_sample_before_creating_batch(tmp_path, config):
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps(config))
+    result = cli(tmp_path, "--config", str(path), "--out", "bad")
+    assert result.returncode == 2 and "Traceback" not in result.stderr
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_centered_camera_and_analysis_margin_do_not_resize_the_sample(tmp_path):
+    default = json.loads(cli(tmp_path).stdout)
+    assert default["geometry"]["pixel_um"] == pytest.approx(0.11990407673860912)
+    assert default["geometry"]["center_xyz_um"] == [0, 0, 0]
+    assert default["geometry"]["analysis_side_um"] == 49
+    assert default["config"]["scene"]["motion_span_um"] == [100, 100, 40]
+    assert default["config"]["particle_intensity"] == {"distribution": "gaussian", "mean": 100000, "std": 1000}
+    changed = cli(tmp_path, "--pixels", "192", "--fov-um", "23.04", "--pixel-um", ".12",
+                  "--edge-margin-um", "1")
+    assert changed.returncode == 0, changed.stderr
+    data = json.loads(changed.stdout)
+    assert data["geometry"]["analysis_side_um"] == pytest.approx(21.04)
+    assert data["geometry"]["pixel_um"] == pytest.approx(.12)
+    assert data["sample"] == default["sample"]
+    assert data["config"]["scene"]["motion_span_um"] == [100, 100, 40]
+
+
+@pytest.mark.parametrize("args", [
+    ("--pixels", "0"), ("--fov-um", "nan"), ("--pixel-um", "0.12"),
+    ("--edge-margin-um", "-0.1"), ("--edge-margin-um", "25"),
+    ("--snr", "20"), ("--target-detected-density-um2", "1"),
+])
+def test_invalid_geometry_or_legacy_input_cannot_prepare_output(tmp_path, args):
+    result = cli(tmp_path, *args, "--out", "invalid")
+    assert result.returncode == 2 and "Traceback" not in result.stderr
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("exposure,period,link,gap", [
+    ("10", "10", 0.55594631, 0.87239436),
+    ("50", "51.175", 1.25200136, 1.96992257),
+])
+def test_readonly_gate_budget_uses_period_and_exposure(tmp_path, exposure, period, link, gap):
+    args = ["--exposure-ms", exposure, "--frame-interval-ms", period]
+    result = cli(tmp_path, "--suggest-gates", *args)
+    assert result.returncode == 0, result.stderr
+    gates = json.loads(result.stdout)
+    assert gates == json.loads(cli(tmp_path, *args).stdout)["tracking_gate_budget"]
+    assert gates["auto_percentile"] == .99 and gates["assumed_xy_rmse_um"] == .029
+    assert gates["frame_step"] == {"link_um": 1, "gap_um": 2}
+    assert gates["link_um"] == pytest.approx(link)
+    assert gates["gap_um"] == pytest.approx(gap)
+    assert gates["source"] == {"link_um": "auto_exposure_average", "gap_um": "auto_exposure_average"}
+    assert gates["validated"] is False
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("name,other", [("link_um", "gap_um"), ("gap_um", "link_um")])
+def test_manual_override_keeps_other_gate_and_detector_settings(tmp_path, name, other):
+    path = tmp_path / "detector.json"
+    path.write_text(json.dumps({"tracking": {"radius_um": 0.27, "threshold": 620, name: 1.2}}))
+    args = ["--config", str(path)]
+    prior = json.loads(cli(tmp_path, *args).stdout)
+    flag = "--" + name.replace("_", "-")
+    changed = json.loads(cli(tmp_path, *args, flag, "0.75").stdout)
+    gates = changed["tracking_gate_budget"]
+    assert prior["tracking_gate_budget"][name] == 1.2
+    assert gates[name] == 0.75 and gates["source"][name] == "specified"
+    assert gates[other] == prior["tracking_gate_budget"][other]
+    assert gates["source"][other] == "auto_exposure_average"
+    assert gates["automatic_um"] == prior["tracking_gate_budget"]["automatic_um"]
+    assert changed["config"]["tracking"]["radius_um"] == 0.27
+    assert changed["config"]["tracking"]["threshold"] == 620
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("tracking", [
+    {"link_um": False}, {"gap_um": 0}, {"radius_um": -1}, {"threshold": float("inf")},
+])
+def test_invalid_tracking_never_publishes_configuration(tmp_path, tracking):
+    config = tmp_path / "settings.json"
+    config.write_text(json.dumps({"tracking": tracking}))
+    result = cli(tmp_path, "--config", str(config), "--out", "invalid")
+    assert result.returncode == 2 and "Traceback" not in result.stderr
+    assert not (tmp_path / "invalid").exists()
+
+
+@pytest.mark.parametrize("medium,temperature", [
+    ("water", "-20"), ("water", "110"), ("cyclohexane", "7"), ("cyclohexane", "75"),
+])
+def test_viscosity_limits_are_inclusive(tmp_path, medium, temperature):
+    result = cli(tmp_path, "--medium", medium, "--temperature-c", temperature)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["sample"]["viscosity_pa_s"] > 0
+
+
+def test_nondefault_sample_roundtrip_preserves_input_and_automatic_gate(tmp_path):
+    args = ["--motion-span-um", "90", "80", "40", "--concentration-um3", ".015",
+            "--brightness-std", "2800", "--medium", "cyclohexane", "--link-um", ".81",
+            "--edge-margin-um", "0", "--pixels", "500", "--pixel-um", ".1"]
+    result = cli(tmp_path, *args, "--out", "test")
+    assert result.returncode == 0, result.stderr
+    config = tmp_path / "test" / "config.json"
+    saved = json.loads(config.read_bytes())
+    assert saved["tracking"]["gap_um"] is None
+    data = json.loads(cli(tmp_path, "--config", str(config)).stdout)
+    assert data["config"] == saved
+    assert data["geometry"]["analysis_side_um"] == 50
+    assert data["sample"]["expected_particles"] == 4320
+    assert data["tracking_gate_budget"]["source"] == {"link_um": "specified", "gap_um": "auto_exposure_average"}

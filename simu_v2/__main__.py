@@ -4,7 +4,7 @@ from importlib.util import find_spec
 from pathlib import Path
 
 from .controller import Experiment
-from .view import preview
+from .view import gate_preview, preview
 
 
 def seconds(ms: str) -> float:
@@ -20,6 +20,7 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true", help="Print the effective settings as JSON (default)")
     mode.add_argument("--suggest-out", action="store_true", help="Print only the suggested batch path")
+    mode.add_argument("--suggest-gates", action="store_true", help="Print the unvalidated tracking budget only")
     mode.add_argument("--out", type=Path, help="Confirm a new batch directory and save only config.json")
     parser.add_argument("--config", type=Path, help="JSON scene settings; CLI overrides take precedence")
     parser.add_argument("--frames", type=int, help="Number of acquired frames")
@@ -29,6 +30,17 @@ def main() -> None:
     parser.add_argument("--temperature-c", type=float, help="Sample temperature in Celsius")
     parser.add_argument("--medium", help="Liquid identifier")
     parser.add_argument("--diameter-nm", type=float, help="Hydrodynamic diameter in nm")
+    parser.add_argument("--concentration-um3", type=float, help="Particle number concentration, particles/um^3")
+    parser.add_argument("--motion-span-um", type=float, nargs=3, metavar=("X", "Y", "Z"),
+                        help="Full sample-space dimensions in um")
+    parser.add_argument("--brightness-mean", type=float, help="Parent Gaussian mean in photons/particle/s")
+    parser.add_argument("--brightness-std", type=float, help="Parent Gaussian standard deviation in photons/particle/s")
+    parser.add_argument("--fov-um", type=float, help="Side of the square camera field in um")
+    parser.add_argument("--pixels", type=int, help="Number of pixels per side")
+    parser.add_argument("--pixel-um", type=float, help="Optional check against field size / pixels")
+    parser.add_argument("--edge-margin-um", type=float, help="Analysis margin excluded on each side in um")
+    parser.add_argument("--link-um", type=float, help="Override the adjacent-frame distance in um")
+    parser.add_argument("--gap-um", type=float, help="Override the distance across one missed frame in um")
     args = parser.parse_args()
     missing = [name for name in ("numpy", "h5py") if find_spec(name) is None]
     if missing:
@@ -38,9 +50,15 @@ def main() -> None:
             args.config, frame_count=args.frames, exposure_s=args.exposure_ms,
             frame_interval_s=args.frame_interval_ms, seed=args.seed, temperature_c=args.temperature_c,
             medium=args.medium, diameter_nm=args.diameter_nm,
+            fixed_concentration_um3=args.concentration_um3, motion_span_um=args.motion_span_um,
+            brightness_mean=args.brightness_mean, brightness_std=args.brightness_std,
+            fov_um=args.fov_um, pixels=args.pixels, pixel_um=args.pixel_um, edge_margin_um=args.edge_margin_um,
+            link_um=args.link_um, gap_um=args.gap_um,
         )
         if args.out is not None:
             print(f"Prepared configuration only: {experiment.prepare_batch(args.out)}")
+        elif args.suggest_gates:
+            print(gate_preview(experiment))
         else:
             print(experiment.suggest_out() if args.suggest_out else preview(experiment))
     except (OSError, ValueError, TypeError, OverflowError) as exc:
