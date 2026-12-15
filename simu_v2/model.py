@@ -42,7 +42,11 @@ class Scene:
 
     @property
     def pixel_size_um(self) -> float:
-        return self.fov_um / self.pixels
+        return self.camera.pixel_um
+
+    @property
+    def camera(self) -> "CameraField":
+        return CameraField(self.fov_um, self.pixels)
 
     @property
     def duration_s(self) -> float:

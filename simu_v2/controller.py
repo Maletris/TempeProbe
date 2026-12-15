@@ -3,11 +3,16 @@ from datetime import date
 from decimal import Decimal
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .model import Scene, Tracking
+from .psf_tables import DEFAULT_PSF_NM, TABLES
 from .sample import Brightness, Medium, Particle, Sample
 from .streams import RandomStreams
+
+if TYPE_CHECKING:
+    from .archive import MotionArchive
+    from .exposure import ExposureSampler
 
 
 def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -144,6 +149,19 @@ def inspect_motion(path: Path, frame: int | None = None, particle_id: int | None
         return result
 
 
+def _replay_inputs(
+    path: Path, archive: "MotionArchive", config: Path | None, **overrides: Any,
+) -> tuple[Experiment, "ExposureSampler", Path | None]:
+    from .exposure import ExposureSampler
+
+    if config is None and path.with_name("config.json").is_file():
+        config = path.with_name("config.json")
+    experiment = Experiment.load(config, **overrides)
+    if config is not None:
+        archive.check_compatible(experiment.scene, experiment.sample)
+    return experiment, ExposureSampler.from_archive(archive, experiment.brightness), config
+
+
 def inspect_exposure(
     path: Path, frame: int | None = None, particle_id: int | None = None, *,
     config: Path | None = None, brightness_mean: float | None = None, brightness_std: float | None = None,
@@ -152,17 +170,13 @@ def inspect_exposure(
     import numpy as np
 
     from .archive import MotionArchive
-    from .exposure import ExposureSampler
 
     if particle_id is not None and (frame is None or particle_id < 0):
         raise ValueError("A nonnegative --particle-id requires --frame")
-    if config is None and path.with_name("config.json").is_file():
-        config = path.with_name("config.json")
-    experiment = Experiment.load(config, brightness_mean=brightness_mean, brightness_std=brightness_std)
     with MotionArchive(path) as archive:
-        if config is not None:
-            archive.check_compatible(experiment.scene, experiment.sample)
-        sampler = ExposureSampler.from_archive(archive, experiment.brightness)
+        experiment, sampler, config = _replay_inputs(
+            path, archive, config, brightness_mean=brightness_mean, brightness_std=brightness_std,
+        )
         result: dict[str, Any] = {
             "motion_id": archive.content_id, "seed": sampler.streams.seed,
             "exposure_s": sampler.exposure_s, "diffusion_um2_s": sampler.diffusion_um2_s,
@@ -197,30 +211,24 @@ def inspect_exposure(
 
 def inspect_optics(
     path: Path, frame: int | None = None, *, config: Path | None = None,
-    psf_nm: int = 584, psf_dir: Path | None = None,
+    psf_nm: int = DEFAULT_PSF_NM, psf_dir: Path | None = None,
     brightness_mean: float | None = None, brightness_std: float | None = None,
     fov_um: float | None = None, pixels: int | None = None, pixel_um: float | None = None,
     edge_margin_um: float | None = None,
 ) -> dict[str, Any]:
     """Inspect one optical budget per frame, without storing photon positions."""
     from .archive import MotionArchive
-    from .exposure import ExposureSampler
     from .optics import Optics
-    from .psf import TABLES, load_numerical
+    from .psf import load_numerical
 
-    if config is None and path.with_name("config.json").is_file():
-        config = path.with_name("config.json")
-    experiment = Experiment.load(
-        config, brightness_mean=brightness_mean, brightness_std=brightness_std,
-        fov_um=fov_um, pixels=pixels, pixel_um=pixel_um, edge_margin_um=edge_margin_um,
-    )
     with MotionArchive(path) as archive:
-        if config is not None:
-            archive.check_compatible(experiment.scene, experiment.sample)
+        experiment, sampler, _ = _replay_inputs(
+            path, archive, config, brightness_mean=brightness_mean, brightness_std=brightness_std,
+            fov_um=fov_um, pixels=pixels, pixel_um=pixel_um, edge_margin_um=edge_margin_um,
+        )
         psf = load_numerical(psf_nm, psf_dir)
         optics = Optics.from_scene(experiment.scene, psf)
         optics.region.check_coverage(archive.metadata["motion_span_um"])
-        sampler = ExposureSampler.from_archive(archive, experiment.brightness)
         budgets = []
         for record in (archive if frame is None else [archive[frame]]):
             _, budget = optics.expose(record, sampler)
@@ -233,7 +241,7 @@ def inspect_optics(
             "candidate": asdict(optics.region),
             "psf": {
                 "source": psf.source, "sha256": psf.sha256, "wavelength_nm": psf_nm,
-                "na": TABLES[psf_nm][1], "source_unit": "nm", "support_um": psf.support_um,
+                "na": TABLES[psf_nm].na, "source_unit": "nm", "support_um": psf.support_um,
                 "z_layers": len(psf.z_um), "probability_samples": len(psf.probability),
                 "radial_reversals": psf.radial_reversals, "interpolation": "linear",
                 "event_index": "PCG64 event=0 plus original event word offset",

@@ -38,7 +38,7 @@ class Optics:
 
     @classmethod
     def from_scene(cls, scene: Scene, psf: RadialPSF) -> "Optics":
-        return cls(CameraField(scene.fov_um, scene.pixels), psf)
+        return cls(scene.camera, psf)
 
     @property
     def region(self) -> EndpointRegion:

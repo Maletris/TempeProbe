@@ -144,7 +144,7 @@ conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-optics "$batc
 
 原表没有长度单位字段，按 SMeagol 格式将 `z` 和 `R_uz` 从 nm 转换为 µm。`PfiniteR` 是 Z 相关的有限支撑保留率；`u` 是条件逆径向表的概率轴。保留率沿 Z 线性插值，半径沿概率和 Z 双线性插值，不做样条外推。两份原始文件在焦面附近分别有 52、3 处局部半径回落，按 SHA-256 识别并原样保留，报告 `radial_reversals`；其他非单调表拒绝使用。
 
-每个粒子只根据完整起点或完整终点判一次资格。候选 XY 左闭右开，Z 包含首末层。逐帧 `budgets` 满足：
+每个粒子只根据完整起点或完整终点判一次资格。候选 XY 左闭右开，Z 包含首末层。运动窗口的正 Z 边界本身不归档，必须严格高于 PSF 末层，因此两张原表要求居中运动窗口厚度大于 12.70 µm。逐帧 `budgets` 满足：
 
 `nodes = ineligible_nodes + outside_z + rejected_radius + retained`
 

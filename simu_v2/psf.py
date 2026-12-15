@@ -11,15 +11,12 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.interpolate import RegularGridInterpolator  # type: ignore[import-untyped]
 from scipy.io import loadmat  # type: ignore[import-untyped]
+from scipy.io.matlab import MatReadError  # type: ignore[import-untyped]
+
+from .psf_tables import DEFAULT_PSF_NM, TABLES
 
 
 FloatArray = NDArray[np.float64]
-TABLES = {
-    584: ("numericalPSF_GibsonLanni_584nm_NA14.mat", 1.4,
-          "92fb1839f9b6f59ec0bd8888105a1021af8919b11d25f28a589d1f629ae24d6a"),
-    680: ("numericalPSF_GibsonLanni_680nm_NA149.mat", 1.49,
-          "392634394b8df584e1f17dd5bc35d750362d1f0c04102ddc110837c8f9ea6308"),
-}
 
 
 @dataclass(frozen=True)
@@ -49,21 +46,21 @@ class RadialPSF:
         return int(np.count_nonzero(np.diff(self.radius_um, axis=0) < 0))
 
 
-def load_numerical(wavelength_nm: int = 584, directory: Path | None = None) -> RadialPSF:
+def load_numerical(wavelength_nm: int = DEFAULT_PSF_NM, directory: Path | None = None) -> RadialPSF:
     if wavelength_nm not in TABLES:
-        raise ValueError("Expected a numerical PSF at 584 or 680 nm")
-    name, _, reference = TABLES[wavelength_nm]
+        raise ValueError(f"Expected a numerical PSF wavelength in {tuple(TABLES)} nm")
+    table = TABLES[wavelength_nm]
     if directory is None:
         root = Path(os.environ.get("SMEAGOL_ROOT", "D:/Inbox/SMeagol_mat-master/SMeagol_mat-master"))
         directory = root / "components" / "PSFdata"
-    path = (directory / name).resolve()
+    path = (directory / table.filename).resolve()
     if not path.is_file():
         raise FileNotFoundError(f"Missing numerical PSF {path}; set SMEAGOL_ROOT or --psf-dir")
     raw = path.read_bytes()
     digest = sha256(raw).hexdigest()
     try:
         data = loadmat(BytesIO(raw))
-    except (ValueError, TypeError, IndexError, OSError, NotImplementedError, zlib.error) as exc:
+    except (MatReadError, ValueError, TypeError, IndexError, OSError, NotImplementedError, zlib.error) as exc:
         raise ValueError(f"Invalid PSF MAT file {path}: {exc}") from exc
 
     # The original four-field format defines z and R_uz in nm, without a unit tag.
@@ -94,6 +91,6 @@ def load_numerical(wavelength_nm: int = 584, directory: Path | None = None) -> R
         raise ValueError("Invalid PSF radial support")
     psf = RadialPSF(z / 1000, u, radius / 1000, retention, str(path), digest)
     # Preserve the original tables' small near-focus reversals, never silently smooth them.
-    if digest != reference and psf.radial_reversals:
+    if digest != table.original_sha256 and psf.radial_reversals:
         raise ValueError("Nonmonotone R_uz in an unrecognized numerical PSF")
     return psf

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from .controller import Experiment, inspect_exposure, inspect_motion, inspect_optics
+from .psf_tables import DEFAULT_PSF_NM, TABLES
 from .view import gate_preview, preview
 
 
@@ -26,7 +27,8 @@ def main() -> None:
     mode.add_argument("--inspect-motion", type=Path, help="Verify an archive read-only and show motion statistics")
     mode.add_argument("--inspect-exposure", type=Path, help="Check full-window emission counts and time means")
     mode.add_argument("--inspect-optics", type=Path, help="Check PSF coverage and per-frame photon budgets")
-    parser.add_argument("--psf-nm", type=int, choices=(584, 680), help="Numerical PSF wavelength (default 584)")
+    parser.add_argument("--psf-nm", type=int, choices=tuple(TABLES),
+                        help=f"Numerical PSF wavelength (default {DEFAULT_PSF_NM})")
     parser.add_argument("--psf-dir", type=Path, help="Directory containing the original numerical PSF MAT files")
     parser.add_argument("--frame", type=int, help="Inspect a single zero-based frame")
     parser.add_argument("--particle-id", type=int, help="Show one particle from the selected frame")
@@ -79,7 +81,7 @@ def main() -> None:
                 parser.error("Archive inspection cannot override motion settings")
             if args.inspect_optics:
                 report = inspect_optics(
-                    inspection, args.frame, config=args.config, psf_nm=args.psf_nm or 584,
+                    inspection, args.frame, config=args.config, psf_nm=args.psf_nm or DEFAULT_PSF_NM,
                     psf_dir=args.psf_dir, brightness_mean=args.brightness_mean,
                     brightness_std=args.brightness_std, fov_um=args.fov_um, pixels=args.pixels,
                     pixel_um=args.pixel_um, edge_margin_um=args.edge_margin_um,

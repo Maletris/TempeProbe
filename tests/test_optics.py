@@ -52,6 +52,9 @@ def test_missing_or_incomplete_table_is_actionable(tmp_path):
     savemat(table(tmp_path), {"z": [0, 1]})
     with pytest.raises(ValueError, match="R_uz"):
         load_numerical(584, tmp_path)
+    table(tmp_path).write_bytes(b"")
+    with pytest.raises(ValueError, match="Invalid PSF MAT file .*584nm"):
+        load_numerical(584, tmp_path)
 
 
 def test_complete_endpoint_eligibility_and_asymmetric_z_coverage(tmp_path):
@@ -68,10 +71,13 @@ def test_complete_endpoint_eligibility_and_asymmetric_z_coverage(tmp_path):
     assert optics.region.eligible(frame).tolist() == [
         True, True, True, False, False, True, False, False, True, False,
     ]
-    optics.region.check_coverage((5, 5, 4))
-    for span in ((4.999, 5, 4), (5, 4.999, 4), (5, 5, 3.999)):
+    optics.region.check_coverage((5, 5, 4.001))
+    for span in ((4.999, 5, 5), (5, 4.999, 5), (5, 5, 3.999), (5, 5, 4)):
         with pytest.raises(ValueError, match="coverage"):
             optics.region.check_coverage(span)
+    table(tmp_path, z=[-2000, 0, 1000])
+    other = Optics.from_scene(Scene(fov_um=4), load_numerical(584, tmp_path))
+    other.region.check_coverage((5, 5, 4))  # negative boundary is included
 
 
 def test_z_cutoff_interpolation_and_unscreened_event_index(tmp_path):

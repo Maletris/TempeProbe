@@ -26,7 +26,8 @@ class EndpointRegion:
 
     def check_coverage(self, span_um: tuple[float, float, float]) -> None:
         x, y, z = span_um
-        if min(x, y) < self.side_um or -z / 2 > self.z_min_um or z / 2 < self.z_max_um:
+        # Motion is half-open in Z; both PSF end planes must be represented.
+        if min(x, y) < self.side_um or -z / 2 > self.z_min_um or z / 2 <= self.z_max_um:
             raise ValueError(f"Insufficient motion window coverage: {span_um} um for {self}")
 
     def eligible(self, frame: MotionFrame) -> NDArray[np.bool_]:
