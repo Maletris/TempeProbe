@@ -1,6 +1,6 @@
-# Simu_v2 · CPU 运动、曝光与光学核查
+# Simu_v2 · CPU 三维布朗运动与 EMCCD 影片重放
 
-提供物性与批次预览、连接距离预算、稳定随机流、三维运动端点归档、逐光子布朗桥、曝光均值和数值 PSF 光子预算核查。仅光学步骤需要 PSF 表。无需 Fiji 或旧版 Simu。当前阶段不生成影片，不执行检测、连接或温扫。
+提供物性与批次预览、连接距离预算、稳定随机流、三维运动端点归档、逐光子布朗桥、数值或实测 PSF、EMCCD 读出及影片重放。生成影片无需 Fiji 或旧版 Simu。当前阶段不执行检测、连接或温扫。
 
 ## 安装和只读预览
 
@@ -14,7 +14,7 @@ conda run -n Tempe --no-capture-output python -m simu_v2 --suggest-gates
 conda run -n Tempe --no-capture-output python -m simu_v2 --frames 3 --exposure-ms 50 --frame-interval-ms 51.175 --seed 42
 ```
 
-安装声明锁定 NumPy 1.26.4、h5py 3.14.0、SciPy 1.17.1 和测试依赖 pytest 9.2.0。激活环境后也可直接用 `simu-v2`。不指定操作时默认输出预览 JSON，不创建批次。默认 1,000 帧、10 ms 曝光、10 ms 帧周期、主种子 20261207，总时长 10 s。上例的正常曝光间隙为 1.175 ms，观测时长为 0.15235 s，最后一次曝光结束后不再算额外间隙。
+安装声明锁定 NumPy 1.26.4、h5py 3.14.0、SciPy 1.17.1、tifffile 2026.3.3 和测试依赖 pytest 9.2.0。激活环境后也可直接用 `simu-v2`。不指定操作时默认输出预览 JSON，不创建批次。默认 1,000 帧、10 ms 曝光、10 ms 帧周期、主种子 20261207，总时长 10 s。上例的正常曝光间隙为 1.175 ms，观测时长为 0.15235 s，最后一次曝光结束后不再算额外间隙。
 
 预览中的 `config` 是可重新载入的配置，`timing`、`geometry`、`sample` 和 `tracking_gate_budget` 是计算结果，`suggested_out` 为相对当前工作目录的路径。`--config` 可指定 UTF-8 JSON，优先级为命令行覆盖项 > 文件 > 内置默认值。例如：
 
@@ -209,6 +209,32 @@ conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-camera "$batc
 
 默认参数为模拟假设，非实机标定。理想计数对照将 QE、增益及输出电子/ADU 设为 1，背景、暗电流、CIC、读噪、偏置设为 0。Python 的 `imaging.capture` 同时返回全窗口均值、像素光子数、电子及 ADU 结果。每过程按帧从 `pixel=0` 的 PCG64 序列取原始行主序像素对应的一个均匀分位；分块读出需传原图 `first_pixel`。
 
+## 生成与重放影片
+
+首部影片和后续重放都从只读 `motion.h5` 开始。先用同一套参数预览新目录，确认后才传 `--out`。以下 `$batch` 是已经完成运动生成的目录；`--motion-id` 可选，使用运动生成或检查报告中的 `content_id` 锁定指定运动档。
+
+```powershell
+$params = @("--replay", "$batch/motion.h5", "--psf-nm", "584", "--background-per-pixel-s", "500")
+conda run -n Tempe --no-capture-output python -m simu_v2 @params --suggest-out
+# 确认目录后：
+$movie = Read-Host 'Confirmed new movie directory'
+conda run -n Tempe --no-capture-output python -m simu_v2 @params --out "$movie"
+conda run -n Tempe --no-capture-output python -m simu_v2 --verify-movie "$movie"
+```
+
+`--config` 可传与运动兼容的完整实验配置，或既有影片的 `config.json`。后一种用法核对影片配置摘要、运动身份与原 PSF 内容；显式指定新 `--psf-nm` 或 `--measured-psf` 可换表。亮度、背景、相机视野和像素数可按命令行覆盖。修改其他相机参数时，将影片 JSON 内的 `config` 对象作为新实验配置输入，不要修改已发布的 JSON。无配套配置时使用运动档的物理和时序条件，成像用默认参数。换时序、温度、介质、粒径、浓度、运动窗口或运动种子需要重新生成运动。
+
+```powershell
+$again = @("--replay", "$batch/motion.h5", "--config", "$movie/config.json", "--measured-psf", "bead.json")
+conda run -n Tempe --no-capture-output python -m simu_v2 @again --suggest-out
+```
+
+每次在独立目录生成以下三个文件。读取和计算按帧推进，端点从 float32 提升为 float64，曝光均值与图像来自同一次桥采样。完整写入后发布，已有目录拒绝覆盖；中断时原档和已完成影片不受影响，用新目录重新执行本阶段。
+
+- `movie.tif`：ImageJ 时间栈，原始 uint16 ADU、XY 标尺、帧周期和曝光秒数；经典 TIFF 预留元数据空间，像素数据达到 3.9 GB 时拒绝写入。
+- `exposure.h5`：`offsets` 为逐帧半开索引，`particle_id` 为 int64，`mean_xyz_um` 为全窗口 N×3 float32；属性绑定 `motion_id` 与 `movie_id`，不保存逐光子位置、光学质心或入框标记。
+- `config.json`：生效参数、运动路径及身份、PSF 来源与哈希、算法、软件环境、随机流、逐帧预算、写入耗时、进程峰值常驻内存（含此前进程用量）和校验摘要。`--verify-movie` 需要原运动档，校验配置、两份文件、TIFF 时空标尺、运动身份和逐帧 ID。Python 的 `verify_movie(folder, motion=...)` 可指定迁移后的同一运动档。
+
 ## 随机流与验证
 
 `config.random_streams` 给出算法、规则版本及 17 种过程的固定编号与索引次序；快照中的规则与当前版本不一致会拒绝载入。主种子位于 `config.scene.seed`。默认使用 PCG64 和 SeedSequence，派生键依次为版本、过程编号、各无符号 64 位索引的低 32 位和高 32 位。只存规则，不存随机数数组。
@@ -232,3 +258,5 @@ mypy --strict --python-executable D:/App/anaconda3/envs/Tempe/python.exe simu_v2
 ```
 
 命令行回归在临时目录运行，检查只读行为、覆盖优先级、非法参数、输出冲突和快照回读。随机流回归比较同一稳定 ID 在重排、分块、剔除无关粒子和其他过程取样前后的结果。后两条静态检查使用本机已有的 Ruff、mypy；其他机器需调整解释器路径。
+
+`tests/test_movie.py` 使用隔离短片，含本机 Fiji 的 Java/Jython 真实读取测试。可用 `FIJI_ROOT` 指定含捆绑 Java 的 Fiji.app（Windows），缺少该环境会标记跳过，不作为真实 Fiji 验收通过。

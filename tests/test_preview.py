@@ -457,3 +457,34 @@ def test_camera_cli_ideal_counts_and_background_are_independent(tmp_path):
     assert ideal["in_frame"] == ideal["signal_e"] == ideal["image_sum_adu"] > 0
     assert bright["signal_e"] == ideal["signal_e"] and bright["image_sum_adu"] > ideal["image_sum_adu"]
     assert cli(tmp_path, *flags, "--out", "bad").returncode == 2
+
+
+def test_cli_requires_explicit_movie_destination_and_verifies_delivery(tmp_path):
+    from scipy.io import savemat
+
+    savemat(tmp_path / "numericalPSF_GibsonLanni_680nm_NA149.mat",
+            dict(z=[-1000, 1000], u=[0, 1], PfiniteR=[1, 1], R_uz=[[0, 0], [500, 500]]))
+    generated = cli(tmp_path, "--generate-motion", "--out", "source", "--frames", "2",
+                    "--concentration-um3", ".1", "--motion-span-um", "8", "8", "6",
+                    "--pixels", "16", "--fov-um", "4")
+    assert generated.returncode == 0, generated.stderr
+    motion_id = json.loads(generated.stdout)["content_id"]
+    flags = ["--replay", "source/motion.h5", "--motion-id", motion_id, "--psf-dir", ".",
+             "--psf-nm", "680", "--background-per-pixel-s", "7"]
+    preview = cli(tmp_path, *flags, "--suggest-out")
+    assert preview.returncode == 0, preview.stderr
+    out = tmp_path / preview.stdout.strip()
+    assert not out.exists() and not out.parent.exists()
+    for extra in ([], ["--seed", "1", "--out", str(out)], ["--frame", "0", "--out", str(out)],
+                  ["--suggest-out", "--out", str(out)], ["--inspect-psf", "--out", str(out)]):
+        assert cli(tmp_path, *flags, *extra).returncode == 2
+        assert not out.exists()
+    result = cli(tmp_path, *flags, "--out", str(out))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["motion_id"] == motion_id
+    verify = cli(tmp_path, "--verify-movie", str(out))
+    assert verify.returncode == 0, verify.stderr
+    assert json.loads(verify.stdout)["frames"] == 2
+    assert cli(tmp_path, *flags, "--out", str(out)).returncode == 2
+    assert cli(tmp_path, "--verify-movie", str(out), "--out", "bad").returncode == 2
+    assert not (tmp_path / "bad").exists()

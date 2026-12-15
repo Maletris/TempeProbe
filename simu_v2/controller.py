@@ -23,6 +23,13 @@ def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return fields
 
 
+def _settings(path: Path) -> dict[str, Any]:
+    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object with a scene section")
+    return data
+
+
 def _section(source: dict[str, Any], key: str, **overrides: Any) -> dict[str, Any]:
     values = source.get(key, {})
     if not isinstance(values, dict):
@@ -50,16 +57,12 @@ class Experiment:
         object.__setattr__(self, "tracking_gate_budget", self.tracking.budget(scene, sample.diffusion_um2_s))
 
     @classmethod
-    def load(cls, config: Path | None = None, *, brightness_mean: float | None = None,
+    def load(cls, config: Path | dict[str, Any] | None = None, *, brightness_mean: float | None = None,
              background_per_pixel_s: float | None = None,
              brightness_std: float | None = None, edge_margin_um: float | None = None,
              link_um: float | None = None, gap_um: float | None = None,
              **overrides: Any) -> "Experiment":
-        source = {} if config is None else json.loads(
-            config.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields
-        )
-        if not isinstance(source, dict):
-            raise ValueError("Expected a JSON object with a scene section")
+        source = _settings(config) if isinstance(config, Path) else (config or {})
         if unknown := source.keys() - {"scene", "random_streams", "particle_intensity", "tracking", "camera"}:
             raise ValueError(f"Unknown configuration sections: {', '.join(sorted(unknown))}")
         if "random_streams" in source and source["random_streams"] != RandomStreams.policy():
@@ -153,15 +156,21 @@ def inspect_motion(path: Path, frame: int | None = None, particle_id: int | None
 
 
 def _replay_inputs(
-    path: Path, archive: "MotionArchive", config: Path | None, **overrides: Any,
+    path: Path, archive: "MotionArchive", config: Path | None, *,
+    settings: dict[str, Any] | None = None, **overrides: Any,
 ) -> tuple[Experiment, "ExposureSampler", Path | None]:
     from .exposure import ExposureSampler
 
     if config is None and path.with_name("config.json").is_file():
         config = path.with_name("config.json")
-    experiment = Experiment.load(config, **overrides)
-    if config is not None:
-        archive.check_compatible(experiment.scene, experiment.sample)
+    if config is None:
+        meta = archive.metadata
+        for key in ("seed", "frame_count", "frame_interval_s", "exposure_s", "temperature_c",
+                    "medium", "diameter_nm", "motion_span_um"):
+            overrides.setdefault(key, meta[key])
+        overrides.setdefault("fixed_concentration_um3", meta["concentration_um3"])
+    experiment = Experiment.load(config if settings is None else settings, **overrides)
+    archive.check_compatible(experiment.scene, experiment.sample)
     return experiment, ExposureSampler.from_archive(archive, experiment.brightness), config
 
 
@@ -252,3 +261,72 @@ def inspect_optics(
             "psf": info,
             "budgets": budgets,
         }
+
+
+def replay_movie(
+    path: Path, out: Path | None, *, config: Path | None = None, motion_id: str | None = None,
+    psf_nm: int | None = None, psf_dir: Path | None = None, measured_psf: Path | None = None,
+    brightness_mean: float | None = None, brightness_std: float | None = None,
+    background_per_pixel_s: float | None = None, fov_um: float | None = None,
+    pixels: int | None = None, pixel_um: float | None = None, edge_margin_um: float | None = None,
+) -> dict[str, Any]:
+    """Preview with out=None; otherwise render a new directory from immutable endpoints."""
+    from .archive import MotionArchive
+    from .imaging import capture
+    from .movie import FORMAT, check_recipe, write_movie
+    from .optics import Optics
+    from .psf import load_psf
+
+    if path.suffix.lower() == ".npz":
+        raise ValueError("Legacy NPZ is not a motion endpoint archive")
+    with MotionArchive(path) as archive:
+        if motion_id is not None and motion_id != archive.content_id:
+            raise ValueError("Requested motion_id does not match the archive")
+        settings = _settings(config) if config is not None else None
+        prior_psf = None
+        if settings is not None and settings.get("format") == FORMAT:
+            check_recipe(settings)
+            if settings["motion_id"] != archive.content_id:
+                raise ValueError("Movie motion_id does not match the archive")
+            if psf_nm is None and psf_dir is None and measured_psf is None:
+                prior_psf = settings["psf"]
+                if prior_psf["kind"] == "measured":
+                    measured_psf = Path(prior_psf["calibration"])
+                else:
+                    psf_nm = prior_psf["wavelength_nm"]
+                    psf_dir = Path(prior_psf["source"]).parent
+            settings = settings["config"]
+        experiment, sampler, _ = _replay_inputs(
+            path, archive, config, settings=settings, brightness_mean=brightness_mean, brightness_std=brightness_std,
+            background_per_pixel_s=background_per_pixel_s, fov_um=fov_um, pixels=pixels,
+            pixel_um=pixel_um, edge_margin_um=edge_margin_um,
+        )
+        scene = experiment.scene
+        psf, info = load_psf(psf_nm, psf_dir, measured_psf)
+        if prior_psf is not None and prior_psf != info:
+            raise ValueError("PSF source or calibration changed; specify a new PSF explicitly")
+        optics = Optics.from_scene(scene, psf)
+        optics.region.check_coverage(archive.metadata["motion_span_um"])
+        if out is None:
+            return {"suggested_out": str(experiment.suggest_out()), "motion_id": archive.content_id}
+        recipe = {
+            "motion_id": archive.content_id, "motion_path": str(path.resolve()),
+            "config": experiment.settings(), "diffusion_um2_s": sampler.diffusion_um2_s,
+            "psf": info, "candidate": asdict(optics.region),
+            "geometry": {
+                "center_xyz_um": [0, 0, 0], "pixel_um": scene.pixel_size_um,
+                "first_pixel_center_um": (scene.pixel_size_um - scene.fov_um) / 2,
+                "analysis_side_um": experiment.tracking.analysis_side_um(scene),
+                "coordinates": "sample_center_xyz_um; X columns, Y rows; XY [lo,hi), Z inclusive",
+            },
+            "algorithms": {
+                "version": 1, "exposure": "Poisson events, joint XYZ bridge, trapezoids without residual",
+                "eligibility": "either complete endpoint", "psf": "finite radial inverse CDF; reject outside Z",
+                "camera": "binomial signal QE; Poisson background/dark/CIC; Gamma EM; Gaussian read noise",
+                "pixels": "PCG64 pixel=0 plus row-major word offset", "quantization": "nearest even, uint16 clip",
+            },
+            "units": {"length": "um", "time": "s", "brightness": "photons/particle/s",
+                      "background": "photons/pixel/s", "image": "ADU", "diffusion": "um^2/s"},
+        }
+        frames = (capture(record, sampler, optics, experiment.camera) for record in archive)
+        return write_movie(out, scene, recipe, frames)

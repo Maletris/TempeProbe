@@ -4,7 +4,7 @@ from importlib.util import find_spec
 import json
 from pathlib import Path
 
-from .controller import Experiment, inspect_exposure, inspect_motion, inspect_optics
+from .controller import Experiment, inspect_exposure, inspect_motion, inspect_optics, replay_movie
 from .psf_tables import DEFAULT_PSF_NM, TABLES
 from .view import gate_preview, preview
 
@@ -18,7 +18,7 @@ def seconds(ms: str) -> float:
 
 def main() -> None:
     parser = ArgumentParser(prog="simu-v2", allow_abbrev=False,
-                            description="Prepare a CPU experiment without generating a movie.")
+                            description="Prepare, inspect and replay CPU microscopy experiments.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true", help="Print the effective settings as JSON (default)")
     mode.add_argument("--suggest-out", action="store_true", help="Print only the suggested batch path")
@@ -29,13 +29,16 @@ def main() -> None:
     mode.add_argument("--inspect-optics", type=Path, help="Check PSF coverage and per-frame photon budgets")
     mode.add_argument("--inspect-camera", type=Path, help="Check photon, electron and EMCCD frame statistics")
     mode.add_argument("--inspect-psf", action="store_true", help="Validate a PSF without a motion archive")
+    mode.add_argument("--verify-movie", type=Path, help="Check a completed movie directory and source archive")
+    parser.add_argument("--replay", type=Path, help="Render a motion archive; requires --suggest-out or --out")
+    parser.add_argument("--motion-id", help="Expected motion content ID for --replay")
     parser.add_argument("--measured-psf", type=Path, help="JSON calibration for a measured TIFF stack")
     parser.add_argument("--psf-nm", type=int, choices=tuple(TABLES),
                         help=f"Numerical PSF wavelength (default {DEFAULT_PSF_NM})")
     parser.add_argument("--psf-dir", type=Path, help="Directory containing the original numerical PSF MAT files")
     parser.add_argument("--frame", type=int, help="Inspect a single zero-based frame")
     parser.add_argument("--particle-id", type=int, help="Show one particle from the selected frame")
-    parser.add_argument("--out", type=Path, help="Confirm a new directory (config only unless --generate-motion)")
+    parser.add_argument("--out", type=Path, help="New directory for configuration, motion or movie")
     parser.add_argument("--config", type=Path, help="JSON scene settings; CLI overrides take precedence")
     parser.add_argument("--frames", type=int, help="Number of acquired frames")
     parser.add_argument("--exposure-ms", type=seconds, help="Exposure time in milliseconds")
@@ -60,7 +63,19 @@ def main() -> None:
     optical = args.inspect_optics or args.inspect_camera
     inspection = args.inspect_motion or args.inspect_exposure or optical
     psf_options = {"psf_nm", "psf_dir", "measured_psf"}
-    if not (optical or args.inspect_psf) and any(vars(args)[k] is not None for k in psf_options):
+    supplied = {k for k, v in vars(args).items() if v is not None and v is not False}
+    if args.verify_movie and supplied != {"verify_movie"}:
+        parser.error("--verify-movie accepts only a movie directory")
+    if args.motion_id is not None and not args.replay:
+        parser.error("--motion-id requires --replay")
+    imaging_options = psf_options | {"config", "brightness_mean", "brightness_std", "background_per_pixel_s",
+                                     "fov_um", "pixels", "pixel_um", "edge_margin_um"}
+    if args.replay:
+        if supplied - imaging_options - {"replay", "motion_id", "suggest_out", "out"}:
+            parser.error("Replay cannot override motion or run another stage")
+        if not args.suggest_out and args.out is None:
+            parser.error("--replay requires --suggest-out or a confirmed --out")
+    if not (optical or args.inspect_psf or args.replay) and any(vars(args)[k] is not None for k in psf_options):
         parser.error("PSF options require an optical operation")
     if args.out is not None and (args.preview or args.suggest_out or args.suggest_gates or inspection):
         parser.error("--out cannot be combined with a read-only operation")
@@ -71,19 +86,28 @@ def main() -> None:
     if args.particle_id is not None and not (args.inspect_motion or args.inspect_exposure):
         parser.error("--particle-id requires --inspect-motion or --inspect-exposure")
     dependencies = ["numpy", "h5py"]
-    if optical or args.inspect_psf:
+    if optical or args.inspect_psf or args.replay or args.verify_movie:
         dependencies.append("scipy")
-    if args.measured_psf:
+    if args.measured_psf or args.replay or args.verify_movie:
         dependencies.append("tifffile")
     missing = [name for name in dependencies if find_spec(name) is None]
     if missing:
         parser.error(f"Missing CPU dependencies: {', '.join(missing)}. Install with python -m pip install .")
     try:
+        if args.verify_movie:
+            from .movie import verify_movie
+
+            print(json.dumps(verify_movie(args.verify_movie), indent=2, allow_nan=False))
+            return
+        if args.replay:
+            options = {key: vars(args)[key] for key in supplied & imaging_options}
+            result = replay_movie(args.replay, args.out, motion_id=args.motion_id, **options)
+            print(result["suggested_out"] if args.suggest_out else json.dumps(result, indent=2, allow_nan=False))
+            return
         if args.inspect_psf:
             from .psf import load_psf
 
-            if any(v is not None and v is not False for k, v in vars(args).items()
-                   if k not in psf_options | {"inspect_psf"}):
+            if supplied - psf_options - {"inspect_psf"}:
                 parser.error("--inspect-psf takes only PSF options")
             _, info = load_psf(args.psf_nm, args.psf_dir, args.measured_psf)
             print(json.dumps(info, indent=2, allow_nan=False))
@@ -96,8 +120,7 @@ def main() -> None:
                 allowed.update(psf_options, ("inspect_optics", "fov_um", "pixels", "pixel_um", "edge_margin_um"))
             if args.inspect_camera:
                 allowed.update(("inspect_camera", "background_per_pixel_s"))
-            if any(value is not None and value is not False for key, value in vars(args).items()
-                   if key not in allowed):
+            if supplied - allowed:
                 parser.error("Archive inspection cannot override motion settings")
             if optical:
                 report = inspect_optics(
@@ -134,7 +157,7 @@ def main() -> None:
             print(gate_preview(experiment))
         else:
             print(experiment.suggest_out() if args.suggest_out else preview(experiment))
-    except (OSError, ValueError, TypeError, ArithmeticError, IndexError) as exc:
+    except (OSError, ValueError, TypeError, ArithmeticError, IndexError, KeyError) as exc:
         parser.error(str(exc))
 
 
