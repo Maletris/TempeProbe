@@ -1,12 +1,13 @@
 import gc
+from dataclasses import replace
 from hashlib import sha256
 import weakref
 
 import numpy as np
 import pytest
 
-from simu_v2.archive import MotionArchive
-from simu_v2.controller import Experiment
+from simu_v2.archive import MotionArchive, write_motion
+from simu_v2.controller import Experiment, inspect_exposure
 from simu_v2.exposure import ExposureSampler, bridge_positions, time_average
 from simu_v2.model import Scene
 from simu_v2.motion import MotionFrame
@@ -149,3 +150,22 @@ def test_zero_nodes_keep_all_particles_including_empty_frames():
     assert empty.zero_nodes == 0 and empty.mean_xyz_um.shape == (0, 3)
     with pytest.raises(ValueError, match="duration"):
         sampler.means(MotionFrame(0, 0, .1, record.ids, record.start_xyz, record.end_xyz))
+
+
+def test_exposure_rejects_incompatible_diffusion_even_for_same_medium(tmp_path):
+    # An archive from a different viscosity fit can share the same input settings.
+    from simu_v2.sample import Medium
+
+    class OtherFit(Medium):
+        @property
+        def viscosity_pa_s(self):
+            return .001
+
+    exp = Experiment(Scene(frame_count=1, fixed_concentration_um3=0))
+    folder = tmp_path / "incompatible"
+    exp.prepare_batch(folder)
+    sample = replace(exp.sample, medium=OtherFit("water", 25))
+    path = folder / "motion.h5"
+    write_motion(path, exp.scene, sample, [frame([], index=0)])
+    with pytest.raises(ValueError, match="diffusion_um2_s"):
+        inspect_exposure(path)

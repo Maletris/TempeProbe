@@ -130,9 +130,7 @@ def inspect_motion(path: Path, frame: int | None = None, particle_id: int | None
             selected = iter([record])
             result.update(frame=frame, start_s=record.start_s, end_s=record.end_s)
             if particle_id is not None:
-                index = int(np.searchsorted(record.ids, particle_id))
-                if index == len(record.ids) or record.ids[index] != particle_id:
-                    raise ValueError(f"Particle {particle_id} absent in frame {frame}")
+                index = record.particle_row(particle_id)
                 result["particle"] = {
                     "id": particle_id, "start_xyz_um": record.start_xyz[index].tolist(),
                     "end_xyz_um": record.end_xyz[index].tolist(),
@@ -162,16 +160,8 @@ def inspect_exposure(
         config = path.with_name("config.json")
     experiment = Experiment.load(config, brightness_mean=brightness_mean, brightness_std=brightness_std)
     with MotionArchive(path) as archive:
-        meta = archive.metadata
         if config is not None:
-            scene = experiment.scene
-            for name in ("seed", "frame_count", "exposure_s", "frame_interval_s", "medium",
-                         "temperature_c", "diameter_nm", "motion_span_um"):
-                saved = tuple(meta[name]) if name == "motion_span_um" else meta[name]
-                if saved != getattr(scene, name):
-                    raise ValueError(f"Motion archive and config disagree: {name}")
-            if meta["concentration_um3"] != experiment.sample.concentration_um3:
-                raise ValueError("Motion archive and config disagree: concentration_um3")
+            archive.check_compatible(experiment.scene, experiment.sample)
         sampler = ExposureSampler.from_archive(archive, experiment.brightness)
         result: dict[str, Any] = {
             "motion_id": archive.content_id, "seed": sampler.streams.seed,
@@ -183,6 +173,7 @@ def inspect_exposure(
         records = nodes = zero = 0
         squared = np.zeros(3)
         for motion in (archive if frame is None else [archive[frame]]):
+            row = motion.particle_row(particle_id) if particle_id is not None else None
             summary = sampler.means(motion)
             records += len(summary.ids)
             nodes += int(summary.counts.sum())
@@ -191,10 +182,7 @@ def inspect_exposure(
             squared += np.sum((summary.mean_xyz_um - midpoint) ** 2, axis=0)
             if frame is not None:
                 result.update(frame=frame, start_s=motion.start_s, end_s=motion.end_s)
-            if particle_id is not None:
-                row = int(summary.ids.searchsorted(particle_id))
-                if row == len(summary.ids) or summary.ids[row] != particle_id:
-                    raise ValueError(f"Particle {particle_id} absent in frame {frame}")
+            if row is not None and particle_id is not None:
                 result["particle"] = {
                     "id": particle_id, "rate_per_s": sampler.rate(particle_id),
                     "node_count": int(summary.counts[row]),

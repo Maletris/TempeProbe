@@ -3,6 +3,7 @@
 from collections.abc import Iterable, Iterator
 from hashlib import sha256
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -173,6 +174,16 @@ class MotionArchive:
 
     def __len__(self) -> int:
         return int(self.metadata["frame_count"])
+
+    def check_compatible(self, scene: Scene, sample: Sample) -> None:
+        """Compare motion inputs only, allowing a different camera or brightness."""
+        expected = _metadata(scene, sample)
+        for name in ("seed", "frame_count", "exposure_s", "frame_interval_s", "medium", "temperature_c",
+                     "diameter_nm", "motion_span_um", "concentration_um3"):
+            if self.metadata.get(name) != expected[name]:
+                raise ValueError(f"Motion archive and config disagree: {name}")
+        if not math.isclose(self.metadata["diffusion_um2_s"], sample.diffusion_um2_s, rel_tol=1e-12):
+            raise ValueError("Motion archive and config disagree: diffusion_um2_s")
 
     def __getitem__(self, index: int) -> MotionFrame:
         if not 0 <= index < len(self):

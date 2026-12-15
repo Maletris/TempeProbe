@@ -23,6 +23,13 @@ class MotionFrame:
     start_xyz: XYZ
     end_xyz: XYZ
 
+    def particle_row(self, particle_id: int) -> int:
+        """Locate an ID in an archive frame (ascending stable IDs)."""
+        index = int(self.ids.searchsorted(particle_id))
+        if index == len(self.ids) or self.ids[index] != particle_id:
+            raise ValueError(f"Particle {particle_id} absent in frame {self.index}")
+        return index
+
     def check_continuity(self, previous: "MotionFrame", half: XYZ) -> None:
         """Check the shared instant before reducing coordinates to float32."""
         before = previous.ids[_inside(previous.end_xyz, half)]
