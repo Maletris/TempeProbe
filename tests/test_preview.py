@@ -434,3 +434,26 @@ def test_measured_calibration_preview_and_optical_replay(tmp_path):
     assert report["psf"] == psf
     assert report["candidate"] == {"side_um": 4.4, "z_min_um": -.4, "z_max_um": .4}
     assert all(b["retained"] > 0 and b["rejected_radius"] == 0 for b in report["budgets"])
+
+
+def test_camera_cli_ideal_counts_and_background_are_independent(tmp_path):
+    from scipy.io import savemat
+
+    savemat(tmp_path / "numericalPSF_GibsonLanni_584nm_NA14.mat",
+            dict(z=[-1500, 1500], u=[0, 1], PfiniteR=[1, 1], R_uz=[[0, 0], [500, 500]]))
+    (tmp_path / "ideal.json").write_text(json.dumps({"camera": dict(
+        qe=1, em_gain=1, output_e_per_adu=1, bias_adu=0, read_noise_e=0, background_per_pixel_s=0,
+        dark_e_per_pixel_s=0, cic_e_per_pixel_frame=0)}))
+    result = cli(tmp_path, "--config", "ideal.json", "--generate-motion", "--out", "b",
+                 "--motion-span-um", "6", "6", "4", "--fov-um", "4", "--pixels", "16",
+                 "--concentration-um3", "1", "--frames", "1")
+    assert result.returncode == 0, result.stderr
+    flags = ["--inspect-camera", "b/motion.h5", "--psf-dir", ".", "--frame", "0"]
+    result = cli(tmp_path, *flags)
+    assert result.returncode == 0, result.stderr
+    ideal = json.loads(result.stdout)["budgets"][0]
+    bright = json.loads(cli(tmp_path, *flags, "--background-per-pixel-s", "5000").stdout)["budgets"][0]
+    assert ideal["retained"] == ideal["in_frame"] + ideal["outside_xy"]
+    assert ideal["in_frame"] == ideal["signal_e"] == ideal["image_sum_adu"] > 0
+    assert bright["signal_e"] == ideal["signal_e"] and bright["image_sum_adu"] > ideal["image_sum_adu"]
+    assert cli(tmp_path, *flags, "--out", "bad").returncode == 2

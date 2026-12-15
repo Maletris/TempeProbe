@@ -187,6 +187,28 @@ conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-optics "$batc
 
 扣除指定常数背景（默认 0），负值置零。以中心至最近外围像素中心的距离为完整支撑半径，按半径累加像素能量，不再乘环周长。逆 CDF 在 4097 个等距概率上取样，沿概率和深度线性插值；保留径向形状，忽略角向不对称。报告按物理 Z 升序列出截取损失、圈内能量、半径分位及保留率。可选 `retention` 为按**原文件顺序**给出的每层绝对保留概率；省略时明确假设为 1，不用 ADU 总和或截取比例替代。表外一律拒绝。
 
+## EMCCD 读出
+
+```powershell
+conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-camera "$batch/motion.h5" --frame 0
+```
+
+与 `--inspect-optics` 使用同一套 PSF 选项，另可指定 `--background-per-pixel-s`。以下为实验 JSON 的 `camera` 配置节默认值：
+
+```json
+{
+  "camera": {
+    "qe": 0.9, "background_qe": 0.9, "background_per_pixel_s": 500,
+    "dark_e_per_pixel_s": 0.00025, "cic_e_per_pixel_frame": 0.005,
+    "em_gain": 100, "read_noise_e": 50, "output_e_per_adu": 5, "bias_adu": 500
+  }
+}
+```
+
+列 X、行 Y，首像素中心为 `(-视野边长 + 像素尺寸)/2`，半像素分界处归入右侧或下一行。`retained = in_frame + outside_xy`。入框粒子光子只经一次二项 QE；背景光子速率乘曝光秒数和背景 QE 后做泊松采样。暗电流按秒、CIC 按帧独立产生输入电子。正输入按电子数作 Gamma 形状、EM 增益作尺度；增益 1 直通，零输入不倍增。叠加输出端高斯读噪，除转换系数并加偏置，再就近舍入（半值取偶）及 uint16 饱和。报告的均值和标准差在量化前计算。
+
+默认参数为模拟假设，非实机标定。理想计数对照将 QE、增益及输出电子/ADU 设为 1，背景、暗电流、CIC、读噪、偏置设为 0。Python 的 `imaging.capture` 同时返回全窗口均值、像素光子数、电子及 ADU 结果。每过程按帧从 `pixel=0` 的 PCG64 序列取原始行主序像素对应的一个均匀分位；分块读出需传原图 `first_pixel`。
+
 ## 随机流与验证
 
 `config.random_streams` 给出算法、规则版本及 17 种过程的固定编号与索引次序；快照中的规则与当前版本不一致会拒绝载入。主种子位于 `config.scene.seed`。默认使用 PCG64 和 SeedSequence，派生键依次为版本、过程编号、各无符号 64 位索引的低 32 位和高 32 位。只存规则，不存随机数数组。

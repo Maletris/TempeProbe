@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .model import Scene, Tracking
+from .model import EMCCD, Scene, Tracking
 from .sample import Brightness, Medium, Particle, Sample
 from .streams import RandomStreams
 
@@ -35,6 +35,7 @@ class Experiment:
     scene: Scene
     brightness: Brightness = Brightness()
     tracking: Tracking = Tracking()
+    camera: EMCCD = EMCCD()
     sample: Sample = field(init=False)
     tracking_gate_budget: dict[str, object] = field(init=False)
 
@@ -50,6 +51,7 @@ class Experiment:
 
     @classmethod
     def load(cls, config: Path | None = None, *, brightness_mean: float | None = None,
+             background_per_pixel_s: float | None = None,
              brightness_std: float | None = None, edge_margin_um: float | None = None,
              link_um: float | None = None, gap_um: float | None = None,
              **overrides: Any) -> "Experiment":
@@ -58,7 +60,7 @@ class Experiment:
         )
         if not isinstance(source, dict):
             raise ValueError("Expected a JSON object with a scene section")
-        if unknown := source.keys() - {"scene", "random_streams", "particle_intensity", "tracking"}:
+        if unknown := source.keys() - {"scene", "random_streams", "particle_intensity", "tracking", "camera"}:
             raise ValueError(f"Unknown configuration sections: {', '.join(sorted(unknown))}")
         if "random_streams" in source and source["random_streams"] != RandomStreams.policy():
             raise ValueError("Incompatible random_streams policy; check the algorithm, version and indices")
@@ -67,13 +69,15 @@ class Experiment:
             scene["motion_span_um"] = tuple(scene["motion_span_um"])
         brightness = _section(source, "particle_intensity", mean=brightness_mean, std=brightness_std)
         tracking = _section(source, "tracking", edge_margin_um=edge_margin_um, link_um=link_um, gap_um=gap_um)
-        return cls(Scene(**scene), Brightness(**brightness), Tracking(**tracking))
+        camera = _section(source, "camera", background_per_pixel_s=background_per_pixel_s)
+        return cls(Scene(**scene), Brightness(**brightness), Tracking(**tracking), EMCCD(**camera))
 
     def settings(self) -> dict[str, Any]:
         return {
             "scene": asdict(self.scene),
             "particle_intensity": asdict(self.brightness),
             "tracking": asdict(self.tracking),
+            "camera": asdict(self.camera),
             "random_streams": RandomStreams.policy(),
         }
 
@@ -213,7 +217,7 @@ def inspect_optics(
     psf_nm: int | None = None, psf_dir: Path | None = None, measured_psf: Path | None = None,
     brightness_mean: float | None = None, brightness_std: float | None = None,
     fov_um: float | None = None, pixels: int | None = None, pixel_um: float | None = None,
-    edge_margin_um: float | None = None,
+    edge_margin_um: float | None = None, with_camera: bool = False, background_per_pixel_s: float | None = None,
 ) -> dict[str, Any]:
     """Inspect one optical budget per frame, without storing photon positions."""
     from .archive import MotionArchive
@@ -224,20 +228,27 @@ def inspect_optics(
         experiment, sampler, _ = _replay_inputs(
             path, archive, config, brightness_mean=brightness_mean, brightness_std=brightness_std,
             fov_um=fov_um, pixels=pixels, pixel_um=pixel_um, edge_margin_um=edge_margin_um,
+            background_per_pixel_s=background_per_pixel_s,
         )
         psf, info = load_psf(psf_nm, psf_dir, measured_psf)
         optics = Optics.from_scene(experiment.scene, psf)
         optics.region.check_coverage(archive.metadata["motion_span_um"])
-        budgets = []
+        budgets: list[dict[str, Any]] = []
         for record in (archive if frame is None else [archive[frame]]):
-            _, budget = optics.expose(record, sampler)
-            budgets.append(asdict(budget))
+            if with_camera:
+                from .imaging import capture
+
+                budgets.append(capture(record, sampler, optics, experiment.camera).budget)
+            else:
+                _, budget = optics.expose(record, sampler)
+                budgets.append(asdict(budget))
         return {
             "motion_id": archive.content_id, "seed": sampler.streams.seed,
             "exposure_s": sampler.exposure_s, "particle_intensity": asdict(sampler.brightness),
             "camera": {**asdict(optics.camera), "pixel_um": optics.camera.pixel_um,
                        "center_xyz_um": [0, 0, 0]},
             "candidate": asdict(optics.region),
+            "readout": asdict(experiment.camera) if with_camera else None,
             "psf": info,
             "budgets": budgets,
         }

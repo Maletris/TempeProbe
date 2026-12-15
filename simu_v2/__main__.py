@@ -27,6 +27,7 @@ def main() -> None:
     mode.add_argument("--inspect-motion", type=Path, help="Verify an archive read-only and show motion statistics")
     mode.add_argument("--inspect-exposure", type=Path, help="Check full-window emission counts and time means")
     mode.add_argument("--inspect-optics", type=Path, help="Check PSF coverage and per-frame photon budgets")
+    mode.add_argument("--inspect-camera", type=Path, help="Check photon, electron and EMCCD frame statistics")
     mode.add_argument("--inspect-psf", action="store_true", help="Validate a PSF without a motion archive")
     parser.add_argument("--measured-psf", type=Path, help="JSON calibration for a measured TIFF stack")
     parser.add_argument("--psf-nm", type=int, choices=tuple(TABLES),
@@ -48,6 +49,7 @@ def main() -> None:
                         help="Full sample-space dimensions in um")
     parser.add_argument("--brightness-mean", type=float, help="Parent Gaussian mean in photons/particle/s")
     parser.add_argument("--brightness-std", type=float, help="Parent Gaussian standard deviation in photons/particle/s")
+    parser.add_argument("--background-per-pixel-s", type=float, help="Background photons per pixel per second")
     parser.add_argument("--fov-um", type=float, help="Side of the square camera field in um")
     parser.add_argument("--pixels", type=int, help="Number of pixels per side")
     parser.add_argument("--pixel-um", type=float, help="Optional check against field size / pixels")
@@ -55,10 +57,11 @@ def main() -> None:
     parser.add_argument("--link-um", type=float, help="Override the adjacent-frame distance in um")
     parser.add_argument("--gap-um", type=float, help="Override the distance across one missed frame in um")
     args = parser.parse_args()
-    inspection = args.inspect_motion or args.inspect_exposure or args.inspect_optics
+    optical = args.inspect_optics or args.inspect_camera
+    inspection = args.inspect_motion or args.inspect_exposure or optical
     psf_options = {"psf_nm", "psf_dir", "measured_psf"}
-    if not (args.inspect_optics or args.inspect_psf) and any(vars(args)[k] is not None for k in psf_options):
-        parser.error("PSF options require --inspect-optics or --inspect-psf")
+    if not (optical or args.inspect_psf) and any(vars(args)[k] is not None for k in psf_options):
+        parser.error("PSF options require an optical operation")
     if args.out is not None and (args.preview or args.suggest_out or args.suggest_gates or inspection):
         parser.error("--out cannot be combined with a read-only operation")
     if args.generate_motion and args.out is None:
@@ -68,7 +71,7 @@ def main() -> None:
     if args.particle_id is not None and not (args.inspect_motion or args.inspect_exposure):
         parser.error("--particle-id requires --inspect-motion or --inspect-exposure")
     dependencies = ["numpy", "h5py"]
-    if args.inspect_optics or args.inspect_psf:
+    if optical or args.inspect_psf:
         dependencies.append("scipy")
     if args.measured_psf:
         dependencies.append("tifffile")
@@ -87,19 +90,22 @@ def main() -> None:
             return
         if inspection is not None:
             allowed = {"inspect_motion", "inspect_exposure", "frame", "particle_id"}
-            if args.inspect_exposure or args.inspect_optics:
+            if args.inspect_exposure or optical:
                 allowed.update(("config", "brightness_mean", "brightness_std"))
-            if args.inspect_optics:
+            if optical:
                 allowed.update(psf_options, ("inspect_optics", "fov_um", "pixels", "pixel_um", "edge_margin_um"))
+            if args.inspect_camera:
+                allowed.update(("inspect_camera", "background_per_pixel_s"))
             if any(value is not None and value is not False for key, value in vars(args).items()
                    if key not in allowed):
                 parser.error("Archive inspection cannot override motion settings")
-            if args.inspect_optics:
+            if optical:
                 report = inspect_optics(
                     inspection, args.frame, config=args.config, psf_nm=args.psf_nm, measured_psf=args.measured_psf,
                     psf_dir=args.psf_dir, brightness_mean=args.brightness_mean,
                     brightness_std=args.brightness_std, fov_um=args.fov_um, pixels=args.pixels,
                     pixel_um=args.pixel_um, edge_margin_um=args.edge_margin_um,
+                    with_camera=bool(args.inspect_camera), background_per_pixel_s=args.background_per_pixel_s,
                 )
             elif args.inspect_exposure:
                 report = inspect_exposure(
@@ -116,6 +122,7 @@ def main() -> None:
             medium=args.medium, diameter_nm=args.diameter_nm,
             fixed_concentration_um3=args.concentration_um3, motion_span_um=args.motion_span_um,
             brightness_mean=args.brightness_mean, brightness_std=args.brightness_std,
+            background_per_pixel_s=args.background_per_pixel_s,
             fov_um=args.fov_um, pixels=args.pixels, pixel_um=args.pixel_um, edge_margin_um=args.edge_margin_um,
             link_um=args.link_um, gap_um=args.gap_um,
         )

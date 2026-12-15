@@ -75,12 +75,21 @@ class RandomStreams:
     def psf_uniforms(self, process: Stream, frame: int, particle_id: int,
                      first_event: int, count: int) -> "NDArray[np.float64]":
         """One PCG64 word per original event, addressed before optical filtering."""
+        rng = self.generator(process, frame=frame, particle_id=particle_id, event=0)
+        return self._uniforms(rng, first_event, count)
+
+    def pixel_uniforms(self, process: Stream, frame: int, first_pixel: int,
+                       count: int) -> "NDArray[np.float64]":
+        rng = self.generator(process, frame=frame, pixel=0)
+        return self._uniforms(rng, first_pixel, count)
+
+    @staticmethod
+    def _uniforms(rng: "Generator", first: int, count: int) -> "NDArray[np.float64]":
         from numpy.random import PCG64
 
-        if not 0 <= first_event < 2**64 or count < 0 or first_event + count > 2**64:
-            raise ValueError("Invalid PSF event range")
-        rng = self.generator(process, frame=frame, particle_id=particle_id, event=0)
-        if first_event:
+        if type(first) is not int or not 0 <= first < 2**64 or count < 0 or first + count > 2**64:
+            raise ValueError("Invalid random stream offset or count")
+        if first:
             assert isinstance(rng.bit_generator, PCG64)
-            rng.bit_generator.advance(first_event)
+            rng.bit_generator.advance(first)
         return rng.random(count)
