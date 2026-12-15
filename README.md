@@ -1,6 +1,6 @@
-# Simu_v2 · CPU 实验准备与三维运动端点
+# Simu_v2 · CPU 运动、曝光与光学核查
 
-提供物性与批次预览、连接距离预算、稳定随机流、三维运动端点归档，以及逐光子布朗桥和曝光均值核查。无需 PSF、Fiji 或旧版 Simu。当前阶段不生成影片，不执行检测、连接或温扫。
+提供物性与批次预览、连接距离预算、稳定随机流、三维运动端点归档、逐光子布朗桥、曝光均值和数值 PSF 光子预算核查。仅光学步骤需要 PSF 表。无需 Fiji 或旧版 Simu。当前阶段不生成影片，不执行检测、连接或温扫。
 
 ## 安装和只读预览
 
@@ -14,7 +14,7 @@ conda run -n Tempe --no-capture-output python -m simu_v2 --suggest-gates
 conda run -n Tempe --no-capture-output python -m simu_v2 --frames 3 --exposure-ms 50 --frame-interval-ms 51.175 --seed 42
 ```
 
-安装声明锁定 NumPy 1.26.4、h5py 3.14.0 和测试依赖 pytest 9.2.0。激活环境后也可直接用 `simu-v2`。不指定操作时默认输出预览 JSON，不创建批次。默认 1,000 帧、10 ms 曝光、10 ms 帧周期、主种子 20261207，总时长 10 s。上例的正常曝光间隙为 1.175 ms，观测时长为 0.15235 s，最后一次曝光结束后不再算额外间隙。
+安装声明锁定 NumPy 1.26.4、h5py 3.14.0、SciPy 1.17.1 和测试依赖 pytest 9.2.0。激活环境后也可直接用 `simu-v2`。不指定操作时默认输出预览 JSON，不创建批次。默认 1,000 帧、10 ms 曝光、10 ms 帧周期、主种子 20261207，总时长 10 s。上例的正常曝光间隙为 1.175 ms，观测时长为 0.15235 s，最后一次曝光结束后不再算额外间隙。
 
 预览中的 `config` 是可重新载入的配置，`timing`、`geometry`、`sample` 和 `tracking_gate_budget` 是计算结果，`suggested_out` 为相对当前工作目录的路径。`--config` 可指定 UTF-8 JSON，优先级为命令行覆盖项 > 文件 > 内置默认值。例如：
 
@@ -126,6 +126,48 @@ with MotionArchive(Path("motion.h5")) as archive:
 
 `means(frame, consume=...)` 可将用于计算均值的同一批事件逐粒子交给后续成像。回调中的 `times_s` 相对本次曝光起点，`xyz_um` 是样品坐标；不含额外的起止节点。回调应即时消费，不跨帧保留事件数组。正式影片与均值联合归档属于工单 08。
 
+## 光学核查
+
+读取外部 SMeagol 原表，不需要 MATLAB。默认取本机 `D:/Inbox/SMeagol_mat-master/SMeagol_mat-master` 的 `components/PSFdata`。也可设置 `SMEAGOL_ROOT` 指定项目根目录，或用优先级更高的 `--psf-dir` 直接指定存放 MAT 表的目录。原表不随仓库分发；缺表时光学命令报错，两个原表集成测试按缺失情况标记跳过。
+
+```powershell
+conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-optics "$batch/motion.h5" --frame 0
+conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-optics "$batch/motion.h5" --frame 0 --psf-nm 680
+```
+
+不指定帧号时逐帧核查全档。默认读取同目录配置；可用 `--config` 更换兼容配置，或只覆盖亮度、视野、标尺和分析余量。无配套配置时，时序、D、种子和运动窗口仍来自运动档，亮度和相机使用内置默认值。覆盖不足会在计算前报错。默认居中视野为 50 µm，标尺为 50/417 µm/px。
+
+| 数值表 | 支撑半径 | 默认候选边长 | 有效 Z |
+|---|---:|---:|---:|
+| `numericalPSF_GibsonLanni_584nm_NA14.mat`（默认） | 5.12 µm | 60.24 µm | ±6.35 µm |
+| `numericalPSF_GibsonLanni_680nm_NA149.mat` | 2.495 µm | 54.99 µm | ±6.35 µm |
+
+原表没有长度单位字段，按 SMeagol 格式将 `z` 和 `R_uz` 从 nm 转换为 µm。`PfiniteR` 是 Z 相关的有限支撑保留率；`u` 是条件逆径向表的概率轴。保留率沿 Z 线性插值，半径沿概率和 Z 双线性插值，不做样条外推。两份原始文件在焦面附近分别有 52、3 处局部半径回落，按 SHA-256 识别并原样保留，报告 `radial_reversals`；其他非单调表拒绝使用。
+
+每个粒子只根据完整起点或完整终点判一次资格。候选 XY 左闭右开，Z 包含首末层。逐帧 `budgets` 满足：
+
+`nodes = ineligible_nodes + outside_z + rejected_radius + retained`
+
+依次为全窗口内部节点、无资格粒子的节点、合格粒子的表外 Z 事件、未通过有限半径保留率的事件、连续光学落点。`retained` **尚未裁到相机视野**，不是入框光子数、光电子数或 ADU。分析 ROI 不参与光学筛选。CLI 只输出汇总，不保存逐光子记录。要检查连续落点，可在 Python 中逐粒子消费：
+
+```python
+from pathlib import Path
+from simu_v2.archive import MotionArchive
+from simu_v2.controller import Experiment
+from simu_v2.exposure import ExposureSampler
+from simu_v2.optics import Optics
+from simu_v2.psf import load_numerical
+
+exp = Experiment.load(Path("config.json"))
+with MotionArchive(Path("motion.h5")) as archive:
+    archive.check_compatible(exp.scene, exp.sample)
+    optics = Optics.from_scene(exp.scene, load_numerical(584))
+    optics.region.check_coverage(archive.metadata["motion_span_um"])
+    sampler = ExposureSampler.from_archive(archive, exp.brightness)
+    means, budget = optics.expose(archive[0], sampler, consume=lambda pid, xy: print(pid, xy[:2]))
+    print(budget)
+```
+
 ## 随机流与验证
 
 `config.random_streams` 给出算法、规则版本及 17 种过程的固定编号与索引次序；快照中的规则与当前版本不一致会拒绝载入。主种子位于 `config.scene.seed`。默认使用 PCG64 和 SeedSequence，派生键依次为版本、过程编号、各无符号 64 位索引的低 32 位和高 32 位。只存规则，不存随机数数组。
@@ -139,6 +181,8 @@ increments = rng.standard_normal((12, 3))
 ```
 
 同一键每次请求都从序列起点开始，连续取样要复用返回的生成器。帧号从 0 开始；端点编号按去重后的时间顺序，面编号依次对应 X、Y、Z 的负面和正面；粒子 ID 不使用筛选后的行号，事件编号取筛选前的发射顺序，像素编号取原画面行主序。不要把线程号、批号或重放编号混入索引。这里验证的是随机流隔离，不承诺跨版本或跨硬件逐位一致。
+
+光学的保留、半径、方位角分别从对应过程的帧号、粒子 ID 和 `event=0` 键出发，按原始事件序号偏移 PCG64，每事件每过程一个 64 位字。`propagate(..., first_event=...)` 分块时传入块首的原始事件序号，不按筛选后顺序重新编号。
 
 ```powershell
 conda run -n Tempe --no-capture-output python -m pytest -q

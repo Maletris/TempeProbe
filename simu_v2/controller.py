@@ -193,3 +193,50 @@ def inspect_exposure(
                       mean_nodes_per_record=nodes / records if records else None,
                       mean_to_midpoint_rms_um=np.sqrt(squared / records).tolist() if records else None)
         return result
+
+
+def inspect_optics(
+    path: Path, frame: int | None = None, *, config: Path | None = None,
+    psf_nm: int = 584, psf_dir: Path | None = None,
+    brightness_mean: float | None = None, brightness_std: float | None = None,
+    fov_um: float | None = None, pixels: int | None = None, pixel_um: float | None = None,
+    edge_margin_um: float | None = None,
+) -> dict[str, Any]:
+    """Inspect one optical budget per frame, without storing photon positions."""
+    from .archive import MotionArchive
+    from .exposure import ExposureSampler
+    from .optics import Optics
+    from .psf import TABLES, load_numerical
+
+    if config is None and path.with_name("config.json").is_file():
+        config = path.with_name("config.json")
+    experiment = Experiment.load(
+        config, brightness_mean=brightness_mean, brightness_std=brightness_std,
+        fov_um=fov_um, pixels=pixels, pixel_um=pixel_um, edge_margin_um=edge_margin_um,
+    )
+    with MotionArchive(path) as archive:
+        if config is not None:
+            archive.check_compatible(experiment.scene, experiment.sample)
+        psf = load_numerical(psf_nm, psf_dir)
+        optics = Optics.from_scene(experiment.scene, psf)
+        optics.region.check_coverage(archive.metadata["motion_span_um"])
+        sampler = ExposureSampler.from_archive(archive, experiment.brightness)
+        budgets = []
+        for record in (archive if frame is None else [archive[frame]]):
+            _, budget = optics.expose(record, sampler)
+            budgets.append(asdict(budget))
+        return {
+            "motion_id": archive.content_id, "seed": sampler.streams.seed,
+            "exposure_s": sampler.exposure_s, "particle_intensity": asdict(sampler.brightness),
+            "camera": {**asdict(optics.camera), "pixel_um": optics.camera.pixel_um,
+                       "center_xyz_um": [0, 0, 0]},
+            "candidate": asdict(optics.region),
+            "psf": {
+                "source": psf.source, "sha256": psf.sha256, "wavelength_nm": psf_nm,
+                "na": TABLES[psf_nm][1], "source_unit": "nm", "support_um": psf.support_um,
+                "z_layers": len(psf.z_um), "probability_samples": len(psf.probability),
+                "radial_reversals": psf.radial_reversals, "interpolation": "linear",
+                "event_index": "PCG64 event=0 plus original event word offset",
+            },
+            "budgets": budgets,
+        }

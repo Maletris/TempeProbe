@@ -379,3 +379,36 @@ def test_exposure_check_rejects_wrong_config_and_reports_empty_window(tmp_path):
     mismatch.write_text(json.dumps(saved))
     bad = cli(tmp_path, *args, "--config", str(mismatch))
     assert bad.returncode == 2 and "seed" in bad.stderr
+
+
+def test_optics_cli_checks_coverage_and_reports_read_only_frame_budgets(tmp_path):
+    from scipy.io import savemat
+
+    name = "numericalPSF_GibsonLanni_680nm_NA149.mat"
+    savemat(tmp_path / name, dict(z=[-1500, 1500], u=[0, 1], PfiniteR=[.5, .5],
+                                 R_uz=[[0, 0], [500, 500]]))
+    args = ["--frames", "2", "--motion-span-um", "6", "6", "4", "--concentration-um3", "1",
+            "--fov-um", "4", "--brightness-mean", "3000"]
+    generated = cli(tmp_path, "--generate-motion", "--out", "short", *args)
+    assert generated.returncode == 0, generated.stderr
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    inspect = ["--inspect-optics", "short/motion.h5", "--psf-nm", "680", "--psf-dir", "."]
+    result = cli(tmp_path, *inspect)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["motion_id"] == json.loads(generated.stdout)["content_id"]
+    assert report["psf"]["na"] == 1.49 and report["psf"]["support_um"] == .5
+    assert report["candidate"]["side_um"] == 5
+    assert report["camera"]["pixel_um"] == 4 / 417
+    assert [b["frame"] for b in report["budgets"]] == [0, 1]
+    for b in report["budgets"]:
+        assert b["nodes"] == b["ineligible_nodes"] + b["outside_z"] + b["rejected_radius"] + b["retained"]
+        assert b["retained"] > 0 and b["ineligible_nodes"] > 0
+    single = cli(tmp_path, *inspect, "--edge-margin-um", "0", "--frame", "1")
+    assert json.loads(single.stdout)["budgets"] == report["budgets"][1:]
+    bad = cli(tmp_path, *inspect, "--fov-um", "5.1")
+    assert bad.returncode == 2 and "coverage" in bad.stderr
+    for extra in (["--seed", "2"], ["--out", "bad"], ["--frame", "2"]):
+        assert cli(tmp_path, *inspect, *extra).returncode == 2
+    assert cli(tmp_path, "--psf-nm", "680").returncode == 2
+    assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}

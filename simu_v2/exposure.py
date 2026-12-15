@@ -18,6 +18,30 @@ if TYPE_CHECKING:
 Times = NDArray[np.float64]
 
 
+@dataclass(frozen=True)
+class EndpointRegion:
+    side_um: float
+    z_min_um: float
+    z_max_um: float
+
+    def check_coverage(self, span_um: tuple[float, float, float]) -> None:
+        x, y, z = span_um
+        if min(x, y) < self.side_um or -z / 2 > self.z_min_um or z / 2 < self.z_max_um:
+            raise ValueError(f"Insufficient motion window coverage: {span_um} um for {self}")
+
+    def eligible(self, frame: MotionFrame) -> NDArray[np.bool_]:
+        half = self.side_um / 2
+
+        def inside(xyz: XYZ) -> NDArray[np.bool_]:
+            xy = xyz[:, :2]
+            mask: NDArray[np.bool_] = np.all((xy >= -half) & (xy < half), axis=1)
+            mask &= (xyz[:, 2] >= self.z_min_um) & (xyz[:, 2] <= self.z_max_um)
+            return mask
+
+        selected: NDArray[np.bool_] = inside(frame.start_xyz) | inside(frame.end_xyz)
+        return selected
+
+
 def _intervals(times_s: Times) -> Times:
     if times_s.ndim != 1 or len(times_s) < 2 or not np.isfinite(times_s).all():
         raise ValueError("Expected finite times including both endpoints")

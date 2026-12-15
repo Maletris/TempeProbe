@@ -6,7 +6,9 @@ from numbers import Integral
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import numpy as np
     from numpy.random import Generator
+    from numpy.typing import NDArray
 
 
 STREAM_VERSION = 1
@@ -69,3 +71,16 @@ class RandomStreams:
             # Fixed-width words keep adjacent indices distinct even for large IDs.
             key.extend((int(value) & 0xFFFFFFFF, int(value) >> 32))
         return Generator(PCG64(SeedSequence(self.seed, spawn_key=tuple(key))))
+
+    def psf_uniforms(self, process: Stream, frame: int, particle_id: int,
+                     first_event: int, count: int) -> "NDArray[np.float64]":
+        """One PCG64 word per original event, addressed before optical filtering."""
+        from numpy.random import PCG64
+
+        if not 0 <= first_event < 2**64 or count < 0 or first_event + count > 2**64:
+            raise ValueError("Invalid PSF event range")
+        rng = self.generator(process, frame=frame, particle_id=particle_id, event=0)
+        if first_event:
+            assert isinstance(rng.bit_generator, PCG64)
+            rng.bit_generator.advance(first_event)
+        return rng.random(count)

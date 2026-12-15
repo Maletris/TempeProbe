@@ -54,6 +54,17 @@ class Scene:
 
 
 @dataclass(frozen=True)
+class CameraField:
+    """Square sensor centred on the sample origin, before any analysis margin."""
+    fov_um: float
+    pixels: int
+
+    @property
+    def pixel_um(self) -> float:
+        return self.fov_um / self.pixels
+
+
+@dataclass(frozen=True)
 class Tracking:
     edge_margin_um: float = 0.5
     radius_um: float = 0.24
