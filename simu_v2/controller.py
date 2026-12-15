@@ -100,3 +100,47 @@ class Experiment:
             stream.write(snapshot)
         pending.rename(config)
         return config
+
+    def generate_motion(self, out: Path) -> dict[str, object]:
+        from .archive import write_motion
+        from .motion import motion_frames
+
+        self.prepare_batch(out)
+        path = out / "motion.h5"
+        frames = motion_frames(self.scene, self.sample)
+        content_id = write_motion(path, self.scene, self.sample, frames)
+        return {"archive": str(path), "content_id": content_id, "frames": self.scene.frame_count}
+
+
+def inspect_motion(path: Path, frame: int | None = None, particle_id: int | None = None) -> dict[str, Any]:
+    import numpy as np
+
+    from .archive import MotionArchive
+    from .motion import motion_statistics
+
+    if particle_id is not None and (frame is None or particle_id < 0):
+        raise ValueError("A nonnegative --particle-id requires --frame")
+    with MotionArchive(path) as archive:
+        meta = archive.metadata
+        result: dict[str, Any] = {"content_id": archive.content_id, "metadata": meta}
+        if frame is None:
+            selected = iter(archive)
+        else:
+            record = archive[frame]
+            selected = iter([record])
+            result.update(frame=frame, start_s=record.start_s, end_s=record.end_s)
+            if particle_id is not None:
+                index = int(np.searchsorted(record.ids, particle_id))
+                if index == len(record.ids) or record.ids[index] != particle_id:
+                    raise ValueError(f"Particle {particle_id} absent in frame {frame}")
+                result["particle"] = {
+                    "id": particle_id, "start_xyz_um": record.start_xyz[index].tolist(),
+                    "end_xyz_um": record.end_xyz[index].tolist(),
+                }
+        statistics = motion_statistics(
+            selected, np.asarray(meta["motion_span_um"]), meta["concentration_um3"]
+        )
+        statistics["theoretical_exposure_variance_um2"] = 2 * meta["diffusion_um2_s"] * meta["exposure_s"]
+        result["statistics"] = statistics
+        result["verified_frames"] = len(archive) if frame is None else 1
+        return result

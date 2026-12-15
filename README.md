@@ -1,6 +1,6 @@
-# Simu_v2 · CPU 实验准备
+# Simu_v2 · CPU 实验准备与三维运动端点
 
-提供独立安装、物性与批次预览、连接距离预算、配置确认和按稳定索引派生的随机流。无需 Fiji 或旧版 Simu。此版本不生成运动轨迹或影片，不执行检测、连接或温扫。
+提供物性与批次预览、连接距离预算、稳定随机流、三维自由扩散端点生成和只读 HDF5 检查。无需 PSF、Fiji 或旧版 Simu。当前阶段不计算曝光内布朗桥，不生成影片，不执行检测、连接或温扫。
 
 ## 安装和只读预览
 
@@ -63,7 +63,38 @@ conda run -n Tempe --no-capture-output python -m simu_v2 --suggest-gates --link-
 conda run -n Tempe --no-capture-output python -m simu_v2 --suggest-out --seed 42
 ```
 
-每批由操作者确认一次。确认后在同一工作目录中保留参数，将 `--suggest-out` 换成 `--out "已确认的新目录"`。当前只创建该目录并写入 `config.json`，不代表影片已完成。目录被占用时拒绝覆盖，需重新选名；不会自动改名重试。之后可将快照交给 `--config` 复核。不要将旧项目或其输出作为目标。
+每批由操作者确认一次。确认后在同一工作目录中保留参数，将 `--suggest-out` 换成 `--generate-motion --out "已确认的新目录"`。仅传 `--out` 仍只创建目录并写配置，不生成轨迹。已有目标拒绝覆盖，需重新选名；不会自动改名重试。可将快照交给 `--config` 复核。不要将旧项目或其输出作为目标。
+
+## 运动端点与检查
+
+以下为短片示例。先预览目录，确认后再执行生成命令；`$batch` 指确认的全新目录。运动生成按帧输出，不启动相机或 Fiji。
+
+```powershell
+conda run -n Tempe --no-capture-output python -m simu_v2 --frames 5 --seed 42 --suggest-out
+# 取得目录确认后：
+$batch = Read-Host 'Confirmed new batch directory'
+conda run -n Tempe --no-capture-output python -m simu_v2 --frames 5 --seed 42 --generate-motion --out "$batch"
+conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-motion "$batch/motion.h5"
+conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-motion "$batch/motion.h5" --frame 0 --particle-id 0
+```
+
+`--inspect-motion` 不接受实验参数覆盖。默认逐帧核验全档并报告统计；`--frame` 仅验证所选帧和索引，`verified_frames` 为 1；帧号和 ID 从 0 开始，粒子在该帧无记录时明确报错。即使不指定粒子也可检查单帧。只读回查不代表已经重新成像。
+
+- 每个不同的曝光开始和结束时刻各观察一次，样品坐标原点位于窗口中心。各轴独立增量方差为 2Dδt。曝光等于帧周期时，共享时刻不重复推进。若有间隙，粒子在间隙中继续扩散。
+- 不反弹或回绕。离窗的旧 ID 在窗外继续运动，返回时仍用原 ID。对每个面按浓度、面积及步长采样外部新到达者，按跨过的面数去重，再用实际历史步长反向采样，排除以前已在窗口内的路径。首次到达按这些离散时刻定义，不追踪两端均在窗外的短暂穿越。
+- 每帧保存至少一个端点位于窗口内的粒子，两端都存。`records` 为帧记录总数，含进入者和离开者，不能用作瞬时粒数。比较 `mean_start_count` 和 `mean_end_count` 与 `expected_particles`。曝光位移统计以开始在窗内的粒子为准，含离开者；`gap_variance_um2` 只统计连续两帧都出现的 ID，可能有选择偏差，仅作诊断。无样本时方差为 `null`。
+- `motion.h5` 使用可变行数的 `particle_id`（int64）、`start_xyz` 和 `end_xyz`（N×3，float32，µm）；`offsets` 划定每帧半开行区间，空帧两偏移相同。`times_s` 是每帧的起止秒数（float64）。内部运动始终用 float64，回读提升到 float64 但不恢复量化损失。
+- `metadata` 属性记录物理条件、标尺约定、时序、种子与版本；`content_id` 是元数据、时间、偏移及逐帧 SHA-256 摘要的哈希，不依赖相机、亮度或 ROI。打开校验索引，访问帧时校验记录及摘要。使用支持硬链接的本地文件系统（如 NTFS），完整写入并关闭临时档后才发布目标；仅存在 `config.json` 不表示成功。
+
+```python
+from pathlib import Path
+from simu_v2.archive import MotionArchive
+
+with MotionArchive(Path("motion.h5")) as archive:
+    first = archive[0]
+    for frame in archive:
+        print(frame.index, len(frame.ids))
+```
 
 ## 随机流与验证
 

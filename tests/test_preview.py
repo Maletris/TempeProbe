@@ -295,3 +295,40 @@ def test_nondefault_sample_roundtrip_preserves_input_and_automatic_gate(tmp_path
     assert data["geometry"]["analysis_side_um"] == 50
     assert data["sample"]["expected_particles"] == 4320
     assert data["tracking_gate_budget"]["source"] == {"link_um": "specified", "gap_um": "auto_exposure_average"}
+
+
+def test_motion_cli_roundtrip_with_no_camera_or_fiji(tmp_path):
+    args = ["--frames", "4", "--motion-span-um", "5", "6", "7", "--concentration-um3", ".5"]
+    suggestion = cli(tmp_path, "--suggest-out", *args)
+    assert suggestion.returncode == 0 and not list(tmp_path.iterdir())
+    destination = tmp_path / suggestion.stdout.strip()
+    generate = cli(tmp_path, "--generate-motion", "--out", str(destination), *args)
+    assert generate.returncode == 0, generate.stderr
+    assert {p.name for p in destination.iterdir()} == {"config.json", "motion.h5"}
+    path = destination / "motion.h5"
+    saved = path.read_bytes()
+    report = cli(tmp_path, "--inspect-motion", str(path))
+    assert report.returncode == 0, report.stderr
+    summary = json.loads(report.stdout)
+    assert summary["verified_frames"] == 4
+    assert summary["content_id"] == json.loads(generate.stdout)["content_id"]
+    assert summary["statistics"]["expected_particles"] == 105
+    assert len(summary["statistics"]["displacement_variance_um2"]) == 3
+    query = ["--inspect-motion", str(path), "--frame", "0", "--particle-id", "0"]
+    record = json.loads(cli(tmp_path, *query).stdout)
+    assert record["verified_frames"] == 1
+    assert record["frame"] == 0 and record["particle"]["id"] == 0
+    assert len(record["particle"]["start_xyz_um"]) == len(record["particle"]["end_xyz_um"]) == 3
+    assert cli(tmp_path, *query, "--seed", "35").returncode == 2
+    assert cli(tmp_path, "--inspect-motion", str(path), "--frame", "4").returncode == 2
+    assert cli(tmp_path, "--generate-motion", "--out", str(destination), *args).returncode == 2
+    assert path.read_bytes() == saved
+
+
+@pytest.mark.parametrize("args", [
+    ["--generate-motion"], ["--frame", "0"], ["--particle-id", "1"],
+    ["--generate-motion", "--preview", "--out", "bad"],
+])
+def test_motion_requires_explicit_unambiguous_action(tmp_path, args):
+    result = cli(tmp_path, *args)
+    assert result.returncode == 2 and not list(tmp_path.iterdir())

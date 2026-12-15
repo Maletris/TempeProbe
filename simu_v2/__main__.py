@@ -1,9 +1,10 @@
 from argparse import ArgumentParser
 from decimal import Decimal, DecimalException
 from importlib.util import find_spec
+import json
 from pathlib import Path
 
-from .controller import Experiment
+from .controller import Experiment, inspect_motion
 from .view import gate_preview, preview
 
 
@@ -21,7 +22,11 @@ def main() -> None:
     mode.add_argument("--preview", action="store_true", help="Print the effective settings as JSON (default)")
     mode.add_argument("--suggest-out", action="store_true", help="Print only the suggested batch path")
     mode.add_argument("--suggest-gates", action="store_true", help="Print the unvalidated tracking budget only")
-    mode.add_argument("--out", type=Path, help="Confirm a new batch directory and save only config.json")
+    mode.add_argument("--generate-motion", action="store_true", help="Generate motion.h5 in a new --out directory")
+    mode.add_argument("--inspect-motion", type=Path, help="Verify an archive read-only and show motion statistics")
+    parser.add_argument("--frame", type=int, help="Inspect a single zero-based frame")
+    parser.add_argument("--particle-id", type=int, help="Show one particle from the selected frame")
+    parser.add_argument("--out", type=Path, help="Confirm a new directory (config only unless --generate-motion)")
     parser.add_argument("--config", type=Path, help="JSON scene settings; CLI overrides take precedence")
     parser.add_argument("--frames", type=int, help="Number of acquired frames")
     parser.add_argument("--exposure-ms", type=seconds, help="Exposure time in milliseconds")
@@ -42,10 +47,23 @@ def main() -> None:
     parser.add_argument("--link-um", type=float, help="Override the adjacent-frame distance in um")
     parser.add_argument("--gap-um", type=float, help="Override the distance across one missed frame in um")
     args = parser.parse_args()
+    if args.out is not None and (args.preview or args.suggest_out or args.suggest_gates or args.inspect_motion):
+        parser.error("--out cannot be combined with a read-only operation")
+    if args.generate_motion and args.out is None:
+        parser.error("--generate-motion requires --out; preview the name with --suggest-out first")
+    if args.inspect_motion is None and (args.frame is not None or args.particle_id is not None):
+        parser.error("--frame and --particle-id require --inspect-motion")
     missing = [name for name in ("numpy", "h5py") if find_spec(name) is None]
     if missing:
         parser.error(f"Missing CPU dependencies: {', '.join(missing)}. Install with python -m pip install .")
     try:
+        if args.inspect_motion is not None:
+            if any(value is not None and value is not False for key, value in vars(args).items()
+                   if key not in ("inspect_motion", "frame", "particle_id")):
+                parser.error("Archive inspection does not accept experiment overrides")
+            report = inspect_motion(args.inspect_motion, args.frame, args.particle_id)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return
         experiment = Experiment.load(
             args.config, frame_count=args.frames, exposure_s=args.exposure_ms,
             frame_interval_s=args.frame_interval_ms, seed=args.seed, temperature_c=args.temperature_c,
@@ -55,13 +73,15 @@ def main() -> None:
             fov_um=args.fov_um, pixels=args.pixels, pixel_um=args.pixel_um, edge_margin_um=args.edge_margin_um,
             link_um=args.link_um, gap_um=args.gap_um,
         )
-        if args.out is not None:
+        if args.generate_motion:
+            print(json.dumps(experiment.generate_motion(args.out), indent=2))
+        elif args.out is not None:
             print(f"Prepared configuration only: {experiment.prepare_batch(args.out)}")
         elif args.suggest_gates:
             print(gate_preview(experiment))
         else:
             print(experiment.suggest_out() if args.suggest_out else preview(experiment))
-    except (OSError, ValueError, TypeError, OverflowError) as exc:
+    except (OSError, ValueError, TypeError, ArithmeticError, IndexError) as exc:
         parser.error(str(exc))
 
 
