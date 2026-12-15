@@ -89,6 +89,7 @@ def test_replays_share_endpoints_not_movie_products(source, tmp_path):
         np.testing.assert_array_equal(averages["base"], averages[name])
     for name in ("copy", "margin"):
         np.testing.assert_array_equal(stacks["base"], stacks[name])
+        assert (tmp_path / "base/movie.tif").read_bytes() == (tmp_path / name / "movie.tif").read_bytes()
     assert not np.array_equal(averages["base"], averages["brightness"])
     for name in ("background", "brightness", "measured"):
         assert not np.array_equal(stacks["base"], stacks[name])
@@ -157,6 +158,8 @@ def test_movie_config_reuses_calibration_and_pins_motion_and_stack(source, tmp_p
     recipe = out / "config.json"
     again = replay_movie(source, tmp_path / "two", config=recipe)
     assert again["movie_id"] == verify_movie(out)["movie_id"]
+    with pytest.raises(ValueError, match="psf-dir"):
+        replay_movie(source, tmp_path / "bad", config=recipe, psf_dir=tmp_path)
     other = Experiment(Scene(seed=2, frame_count=1, fixed_concentration_um3=0))
     other.generate_motion(tmp_path / "other")
     with pytest.raises(ValueError, match="motion_id"):

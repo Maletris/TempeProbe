@@ -7,27 +7,13 @@ from typing import TYPE_CHECKING, Any
 
 from .model import EMCCD, Scene, Tracking
 from .sample import Brightness, Medium, Particle, Sample
+from .settings import parse_settings
 from .streams import RandomStreams
 
 if TYPE_CHECKING:
     from .archive import MotionArchive
     from .exposure import ExposureSampler
-
-
-def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    fields: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in fields:
-            raise ValueError(f"Duplicate configuration field: {key}")
-        fields[key] = value
-    return fields
-
-
-def _settings(path: Path) -> dict[str, Any]:
-    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
-    if not isinstance(data, dict):
-        raise ValueError("Expected a JSON object with a scene section")
-    return data
+    from .optics import Optics
 
 
 def _section(source: dict[str, Any], key: str, **overrides: Any) -> dict[str, Any]:
@@ -62,7 +48,7 @@ class Experiment:
              brightness_std: float | None = None, edge_margin_um: float | None = None,
              link_um: float | None = None, gap_um: float | None = None,
              **overrides: Any) -> "Experiment":
-        source = _settings(config) if isinstance(config, Path) else (config or {})
+        source = parse_settings(config.read_bytes()) if isinstance(config, Path) else (config or {})
         if unknown := source.keys() - {"scene", "random_streams", "particle_intensity", "tracking", "camera"}:
             raise ValueError(f"Unknown configuration sections: {', '.join(sorted(unknown))}")
         if "random_streams" in source and source["random_streams"] != RandomStreams.policy():
@@ -221,6 +207,40 @@ def inspect_exposure(
         return result
 
 
+def _optical_inputs(
+    path: Path, archive: "MotionArchive", config: Path | None, psf_nm: int | None,
+    psf_dir: Path | None, measured_psf: Path | None, **overrides: Any,
+) -> tuple[Experiment, "ExposureSampler", "Optics", dict[str, Any]]:
+    from .optics import Optics
+    from .psf import load_psf
+
+    settings = parse_settings(config.read_bytes()) if config is not None else None
+    prior_psf = None
+    if settings is not None and "format" in settings:
+        from .movie import check_recipe
+
+        check_recipe(settings)
+        if settings["motion_id"] != archive.content_id:
+            raise ValueError("Movie motion_id does not match the archive")
+        if psf_nm is None and measured_psf is None:
+            if psf_dir is not None:
+                raise ValueError("With a movie configuration, --psf-dir requires explicit --psf-nm")
+            prior_psf = settings["psf"]
+            if prior_psf["kind"] == "measured":
+                measured_psf = Path(prior_psf["calibration"])
+            else:
+                psf_nm = prior_psf["wavelength_nm"]
+                psf_dir = Path(prior_psf["source"]).parent
+        settings = settings["config"]
+    experiment, sampler, _ = _replay_inputs(path, archive, config, settings=settings, **overrides)
+    psf, info = load_psf(psf_nm, psf_dir, measured_psf)
+    if prior_psf is not None and prior_psf != info:
+        raise ValueError("PSF source or calibration changed; specify a new PSF explicitly")
+    optics = Optics.from_scene(experiment.scene, psf)
+    optics.region.check_coverage(archive.metadata["motion_span_um"])
+    return experiment, sampler, optics, info
+
+
 def inspect_optics(
     path: Path, frame: int | None = None, *, config: Path | None = None,
     psf_nm: int | None = None, psf_dir: Path | None = None, measured_psf: Path | None = None,
@@ -230,18 +250,14 @@ def inspect_optics(
 ) -> dict[str, Any]:
     """Inspect one optical budget per frame, without storing photon positions."""
     from .archive import MotionArchive
-    from .optics import Optics
-    from .psf import load_psf
 
     with MotionArchive(path) as archive:
-        experiment, sampler, _ = _replay_inputs(
-            path, archive, config, brightness_mean=brightness_mean, brightness_std=brightness_std,
+        experiment, sampler, optics, info = _optical_inputs(
+            path, archive, config, psf_nm, psf_dir, measured_psf,
+            brightness_mean=brightness_mean, brightness_std=brightness_std,
             fov_um=fov_um, pixels=pixels, pixel_um=pixel_um, edge_margin_um=edge_margin_um,
             background_per_pixel_s=background_per_pixel_s,
         )
-        psf, info = load_psf(psf_nm, psf_dir, measured_psf)
-        optics = Optics.from_scene(experiment.scene, psf)
-        optics.region.check_coverage(archive.metadata["motion_span_um"])
         budgets: list[dict[str, Any]] = []
         for record in (archive if frame is None else [archive[frame]]):
             if with_camera:
@@ -273,40 +289,20 @@ def replay_movie(
     """Preview with out=None; otherwise render a new directory from immutable endpoints."""
     from .archive import MotionArchive
     from .imaging import capture
-    from .movie import FORMAT, check_recipe, write_movie
-    from .optics import Optics
-    from .psf import load_psf
+    from .movie import write_movie
 
     if path.suffix.lower() == ".npz":
         raise ValueError("Legacy NPZ is not a motion endpoint archive")
     with MotionArchive(path) as archive:
         if motion_id is not None and motion_id != archive.content_id:
             raise ValueError("Requested motion_id does not match the archive")
-        settings = _settings(config) if config is not None else None
-        prior_psf = None
-        if settings is not None and settings.get("format") == FORMAT:
-            check_recipe(settings)
-            if settings["motion_id"] != archive.content_id:
-                raise ValueError("Movie motion_id does not match the archive")
-            if psf_nm is None and psf_dir is None and measured_psf is None:
-                prior_psf = settings["psf"]
-                if prior_psf["kind"] == "measured":
-                    measured_psf = Path(prior_psf["calibration"])
-                else:
-                    psf_nm = prior_psf["wavelength_nm"]
-                    psf_dir = Path(prior_psf["source"]).parent
-            settings = settings["config"]
-        experiment, sampler, _ = _replay_inputs(
-            path, archive, config, settings=settings, brightness_mean=brightness_mean, brightness_std=brightness_std,
+        experiment, sampler, optics, info = _optical_inputs(
+            path, archive, config, psf_nm, psf_dir, measured_psf,
+            brightness_mean=brightness_mean, brightness_std=brightness_std,
             background_per_pixel_s=background_per_pixel_s, fov_um=fov_um, pixels=pixels,
             pixel_um=pixel_um, edge_margin_um=edge_margin_um,
         )
         scene = experiment.scene
-        psf, info = load_psf(psf_nm, psf_dir, measured_psf)
-        if prior_psf is not None and prior_psf != info:
-            raise ValueError("PSF source or calibration changed; specify a new PSF explicitly")
-        optics = Optics.from_scene(scene, psf)
-        optics.region.check_coverage(archive.metadata["motion_span_um"])
         if out is None:
             return {"suggested_out": str(experiment.suggest_out()), "motion_id": archive.content_id}
         recipe = {

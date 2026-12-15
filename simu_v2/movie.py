@@ -20,6 +20,7 @@ import tifffile
 from .archive import MotionArchive
 from .imaging import CameraFrame
 from .model import Scene
+from .settings import parse_settings
 
 
 FORMAT = "simu-v2-movie-1"
@@ -53,6 +54,14 @@ def _hash(path: Path) -> str:
 def _identity(recipe: dict[str, Any]) -> str:
     encoded = json.dumps(recipe, sort_keys=True, allow_nan=False, separators=(",", ":"))
     return sha256(encoded.encode()).hexdigest()
+
+
+def _movie_id(recipe: dict[str, Any]) -> str:
+    # Analysis settings are audited in the manifest, never embedded into raw sensor data.
+    inputs = dict(recipe)
+    inputs["config"] = {k: v for k, v in recipe.get("config", {}).items() if k != "tracking"}
+    inputs["geometry"] = {k: v for k, v in recipe.get("geometry", {}).items() if k != "analysis_side_um"}
+    return _identity(inputs)
 
 
 def _stack(folder: Path, scene: Scene, frames: Iterable[CameraFrame],
@@ -104,7 +113,7 @@ def write_movie(out: Path, scene: Scene, recipe: dict[str, Any], frames: Iterabl
         folder = Path(temp) / "pending"
         folder.mkdir()
         manifest = {
-            **recipe, "format": FORMAT, "movie_id": _identity(recipe),
+            **recipe, "format": FORMAT, "movie_id": _movie_id(recipe),
             "environment": {"python": platform.python_version(), "numpy": np.__version__,
                             "scipy": scipy.__version__, "h5py": h5py.__version__, "tifffile": tifffile.__version__},
         }
@@ -129,13 +138,13 @@ def check_recipe(manifest: dict[str, Any]) -> None:
         raise ValueError("Movie manifest checksum mismatch")
     excluded = {"format", "movie_id", "environment", "budgets", "files", "metrics", "state", "manifest_sha256"}
     recipe = {k: v for k, v in manifest.items() if k not in excluded}
-    if _identity(recipe) != manifest["movie_id"]:
+    if _movie_id(recipe) != manifest["movie_id"]:
         raise ValueError("Movie configuration identity mismatch")
 
 
 def verify_movie(folder: Path, motion: Path | None = None) -> dict[str, Any]:
     """Check the published pairing, calibration and row identity without resampling."""
-    manifest = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+    manifest = parse_settings((folder / "config.json").read_bytes())
     check_recipe(manifest)
     for name in FILES:
         if _hash(folder / name) != manifest["files"][name]:

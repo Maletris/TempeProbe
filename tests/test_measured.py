@@ -84,3 +84,31 @@ def test_bad_plane_is_rejected_even_if_other_planes_have_signal(tmp_path, value)
     data[1] = value
     with pytest.raises(ValueError):
         load_measured(calibration(tmp_path, data))
+
+
+def test_embedded_imagej_and_ome_scales_must_agree_with_external_calibration(tmp_path):
+    path = calibration(tmp_path)
+    data = np.full((3, 5, 5), 11, dtype=np.uint16)
+    for spacing, resolution in ((.5, (10, 10)), (.05, (10, 20)), (.05, (10, 10))):
+        tifffile.imwrite(tmp_path / "raw.tif", data, imagej=True, resolution=resolution,
+                         metadata={"axes": "ZYX", "unit": "um", "spacing": spacing})
+        if spacing == .05 and resolution == (10, 10):
+            assert load_measured(path)[0].support_um == .2
+        else:
+            with pytest.raises(ValueError, match="scale"):
+                load_measured(path)
+    for step in (50, 500):
+        tifffile.imwrite(tmp_path / "raw.tif", data, ome=True, photometric="minisblack",
+                         metadata={"axes": "ZYX", "PhysicalSizeZ": step, "PhysicalSizeZUnit": "nm"})
+        if step == 50:
+            assert load_measured(path)[0].z_um[-1] == .1
+        else:
+            with pytest.raises(ValueError, match="scale"):
+                load_measured(path)
+
+
+def test_duplicate_calibration_fields_rejected(tmp_path):
+    path = calibration(tmp_path)
+    path.write_text('{"dz_um": 0.5,' + path.read_text()[1:])
+    with pytest.raises(ValueError, match="Duplicate"):
+        load_measured(path)

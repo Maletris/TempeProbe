@@ -170,7 +170,7 @@ with MotionArchive(Path("motion.h5")) as archive:
 
 ## 实测 PSF 标定
 
-使用 `tifffile==2026.3.3` 读取单通道灰度 ZYX TIFF，配套 UTF-8 JSON 如下。`stack` 相对于 JSON 所在目录；XY 使用像素中心坐标，允许亚像素，Z 焦点必须是整数层。`index_base` 为 0 或 1，同时用于 XYZ；`z_order` 为 `ascending` 或 `descending`，表示文件层序相对物理 Z 的方向。标尺显式给出，单位 µm。
+使用 `tifffile==2026.3.3` 读取单通道灰度 ZYX TIFF，配套 UTF-8 JSON 如下。`stack` 相对于 JSON 所在目录；XY 使用像素中心坐标，允许亚像素，Z 焦点必须是整数层。`index_base` 为 0 或 1，同时用于 XYZ；`z_order` 为 `ascending` 或 `descending`，表示文件层序相对物理 Z 的方向。标尺显式给出，单位 µm。若 ImageJ、OME 或 TIFF 分辨率标签已有物理标尺，逐轴换算后与 JSON 核对；不一致、单位无法识别或字段重复时拒绝使用。
 
 ```json
 {
@@ -222,7 +222,7 @@ conda run -n Tempe --no-capture-output python -m simu_v2 @params --out "$movie"
 conda run -n Tempe --no-capture-output python -m simu_v2 --verify-movie "$movie"
 ```
 
-`--config` 可传与运动兼容的完整实验配置，或既有影片的 `config.json`。后一种用法核对影片配置摘要、运动身份与原 PSF 内容；显式指定新 `--psf-nm` 或 `--measured-psf` 可换表。亮度、背景、相机视野和像素数可按命令行覆盖。修改其他相机参数时，将影片 JSON 内的 `config` 对象作为新实验配置输入，不要修改已发布的 JSON。无配套配置时使用运动档的物理和时序条件，成像用默认参数。换时序、温度、介质、粒径、浓度、运动窗口或运动种子需要重新生成运动。
+`--config` 可传与运动兼容的完整实验配置，或既有影片的 `config.json`。后一种用法核对影片配置摘要、运动身份与原 PSF 内容；显式指定新 `--psf-nm` 或 `--measured-psf` 可换表，此时不能单独用 `--psf-dir` 换目录。亮度、背景、相机视野和像素数可按命令行覆盖。修改其他相机参数时，将影片 JSON 内的 `config` 对象作为新实验配置输入，不要修改已发布的 JSON。无配套配置时使用运动档的物理和时序条件，成像用默认参数。换时序、温度、介质、粒径、浓度、运动窗口或运动种子需要重新生成运动。
 
 ```powershell
 $again = @("--replay", "$batch/motion.h5", "--config", "$movie/config.json", "--measured-psf", "bead.json")
@@ -233,7 +233,7 @@ conda run -n Tempe --no-capture-output python -m simu_v2 @again --suggest-out
 
 - `movie.tif`：ImageJ 时间栈，原始 uint16 ADU、XY 标尺、帧周期和曝光秒数；经典 TIFF 预留元数据空间，像素数据达到 3.9 GB 时拒绝写入。
 - `exposure.h5`：`offsets` 为逐帧半开索引，`particle_id` 为 int64，`mean_xyz_um` 为全窗口 N×3 float32；属性绑定 `motion_id` 与 `movie_id`，不保存逐光子位置、光学质心或入框标记。
-- `config.json`：生效参数、运动路径及身份、PSF 来源与哈希、算法、软件环境、随机流、逐帧预算、写入耗时、进程峰值常驻内存（含此前进程用量）和校验摘要。`--verify-movie` 需要原运动档，校验配置、两份文件、TIFF 时空标尺、运动身份和逐帧 ID。Python 的 `verify_movie(folder, motion=...)` 可指定迁移后的同一运动档。
+- `config.json`：生效参数、运动路径及身份、PSF 来源与哈希、算法、软件环境、随机流、逐帧预算、写入耗时、进程峰值常驻内存（含此前进程用量）和校验摘要。分析余量和追踪参数只纳入清单校验，不参与原图的 `movie_id`，调整 ROI 不改变 TIFF 字节。`--verify-movie` 需要原运动档，校验配置、两份文件、TIFF 时空标尺、运动身份和逐帧 ID。Python 的 `verify_movie(folder, motion=...)` 可指定迁移后的同一运动档。
 
 ## 随机流与验证
 
