@@ -144,3 +144,64 @@ def inspect_motion(path: Path, frame: int | None = None, particle_id: int | None
         result["statistics"] = statistics
         result["verified_frames"] = len(archive) if frame is None else 1
         return result
+
+
+def inspect_exposure(
+    path: Path, frame: int | None = None, particle_id: int | None = None, *,
+    config: Path | None = None, brightness_mean: float | None = None, brightness_std: float | None = None,
+) -> dict[str, Any]:
+    """Check exposure means only; the archive owns the motion, timing and seed."""
+    import numpy as np
+
+    from .archive import MotionArchive
+    from .exposure import ExposureSampler
+
+    if particle_id is not None and (frame is None or particle_id < 0):
+        raise ValueError("A nonnegative --particle-id requires --frame")
+    if config is None and path.with_name("config.json").is_file():
+        config = path.with_name("config.json")
+    experiment = Experiment.load(config, brightness_mean=brightness_mean, brightness_std=brightness_std)
+    with MotionArchive(path) as archive:
+        meta = archive.metadata
+        if config is not None:
+            scene = experiment.scene
+            for name in ("seed", "frame_count", "exposure_s", "frame_interval_s", "medium",
+                         "temperature_c", "diameter_nm", "motion_span_um"):
+                saved = tuple(meta[name]) if name == "motion_span_um" else meta[name]
+                if saved != getattr(scene, name):
+                    raise ValueError(f"Motion archive and config disagree: {name}")
+            if meta["concentration_um3"] != experiment.sample.concentration_um3:
+                raise ValueError("Motion archive and config disagree: concentration_um3")
+        sampler = ExposureSampler.from_archive(archive, experiment.brightness)
+        result: dict[str, Any] = {
+            "motion_id": archive.content_id, "seed": sampler.streams.seed,
+            "exposure_s": sampler.exposure_s, "diffusion_um2_s": sampler.diffusion_um2_s,
+            "particle_intensity": asdict(experiment.brightness),
+            "brightness_config": str(config) if config else None,
+            "frames": len(archive) if frame is None else 1,
+        }
+        records = nodes = zero = 0
+        squared = np.zeros(3)
+        for motion in (archive if frame is None else [archive[frame]]):
+            summary = sampler.means(motion)
+            records += len(summary.ids)
+            nodes += int(summary.counts.sum())
+            zero += summary.zero_nodes
+            midpoint = (motion.start_xyz + motion.end_xyz) * .5
+            squared += np.sum((summary.mean_xyz_um - midpoint) ** 2, axis=0)
+            if frame is not None:
+                result.update(frame=frame, start_s=motion.start_s, end_s=motion.end_s)
+            if particle_id is not None:
+                row = int(summary.ids.searchsorted(particle_id))
+                if row == len(summary.ids) or summary.ids[row] != particle_id:
+                    raise ValueError(f"Particle {particle_id} absent in frame {frame}")
+                result["particle"] = {
+                    "id": particle_id, "rate_per_s": sampler.rate(particle_id),
+                    "node_count": int(summary.counts[row]),
+                    "start_xyz_um": motion.start_xyz[row].tolist(), "end_xyz_um": motion.end_xyz[row].tolist(),
+                    "mean_xyz_um": summary.mean_xyz_um[row].tolist(),
+                }
+        result.update(records=records, node_count=nodes, zero_node_records=zero,
+                      mean_nodes_per_record=nodes / records if records else None,
+                      mean_to_midpoint_rms_um=np.sqrt(squared / records).tolist() if records else None)
+        return result

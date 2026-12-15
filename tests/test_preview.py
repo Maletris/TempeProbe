@@ -332,3 +332,50 @@ def test_motion_cli_roundtrip_with_no_camera_or_fiji(tmp_path):
 def test_motion_requires_explicit_unambiguous_action(tmp_path, args):
     result = cli(tmp_path, *args)
     assert result.returncode == 2 and not list(tmp_path.iterdir())
+
+
+def test_exposure_check_uses_saved_brightness_and_motion_without_writing(tmp_path):
+    generate = cli(tmp_path, "--generate-motion", "--out", "tiny", "--seed", "15", "--frames", "3",
+                   "--motion-span-um", "4", "5", "6", "--concentration-um3", "0.3",
+                   "--brightness-mean", "0", "--brightness-std", "1e-8")
+    assert generate.returncode == 0, generate.stderr
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    args = ["--inspect-exposure", "tiny/motion.h5"]
+    result = cli(tmp_path, *args)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["motion_id"] == json.loads(generate.stdout)["content_id"]
+    assert report["frames"] == 3 and report["node_count"] == 0
+    assert report["zero_node_records"] == report["records"] > 0
+    assert report["mean_to_midpoint_rms_um"] == [0, 0, 0]
+    assert report["seed"] == 15 and report["particle_intensity"]["std"] == 1e-8
+    single = ["--frame", "0", "--particle-id", "0"]
+    detail = json.loads(cli(tmp_path, *args, *single).stdout)
+    p = detail["particle"]
+    assert p["id"] == 0 and p["node_count"] == 0
+    assert p["mean_xyz_um"] == [(a+b)/2 for a, b in zip(p["start_xyz_um"], p["end_xyz_um"], strict=True)]
+    bright = json.loads(cli(tmp_path, *args, *single, "--brightness-mean", "100000").stdout)
+    assert bright["particle"]["node_count"] > 0
+    assert bright["particle"]["start_xyz_um"] == p["start_xyz_um"]
+    assert bright["particle"]["mean_xyz_um"] != p["mean_xyz_um"]
+    assert all(offset > 0 for offset in bright["mean_to_midpoint_rms_um"])
+    assert cli(tmp_path, *args, "--exposure-ms", "50").returncode == 2
+    assert cli(tmp_path, *args, "--out", "bad").returncode == 2
+    assert cli(tmp_path, *args, "--particle-id", "0").returncode == 2
+    assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+
+def test_exposure_check_rejects_wrong_config_and_reports_empty_window(tmp_path):
+    result = cli(tmp_path, "--generate-motion", "--out", "dark", "--concentration-um3", "0", "--frames", "2")
+    assert result.returncode == 0, result.stderr
+    args = ["--inspect-exposure", "dark/motion.h5"]
+    summary = json.loads(cli(tmp_path, *args).stdout)
+    assert summary["mean_to_midpoint_rms_um"] is None
+    assert summary["mean_nodes_per_record"] is None and summary["records"] == 0
+    assert cli(tmp_path, *args, "--frame", "0", "--particle-id", "0").returncode == 2
+    mismatch = tmp_path / "other.json"
+    saved = json.loads((tmp_path / "dark" / "config.json").read_bytes())
+    saved["scene"]["seed"] += 1
+    mismatch.write_text(json.dumps(saved))
+    bad = cli(tmp_path, *args, "--config", str(mismatch))
+    assert bad.returncode == 2 and "seed" in bad.stderr

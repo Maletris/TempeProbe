@@ -1,6 +1,6 @@
 # Simu_v2 · CPU 实验准备与三维运动端点
 
-提供物性与批次预览、连接距离预算、稳定随机流、三维自由扩散端点生成和只读 HDF5 检查。无需 PSF、Fiji 或旧版 Simu。当前阶段不计算曝光内布朗桥，不生成影片，不执行检测、连接或温扫。
+提供物性与批次预览、连接距离预算、稳定随机流、三维运动端点归档，以及逐光子布朗桥和曝光均值核查。无需 PSF、Fiji 或旧版 Simu。当前阶段不生成影片，不执行检测、连接或温扫。
 
 ## 安装和只读预览
 
@@ -95,6 +95,36 @@ with MotionArchive(Path("motion.h5")) as archive:
     for frame in archive:
         print(frame.index, len(frame.ids))
 ```
+
+## 曝光均值核查
+
+使用上一节的端点档案，只读计算，不写逐光子数据或影片。建议先用 `--frame` 指定一帧；不指定时逐帧遍历全档，耗时随粒子数和节点数增加。
+
+```powershell
+conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-exposure "$batch/motion.h5" --frame 0
+conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-exposure "$batch/motion.h5" --frame 0 --particle-id 0
+```
+
+运动种子、扩散系数和曝光时长使用档案值，不使用帧周期代替曝光时长。亮度默认取同目录的 `config.json`；可用 `--config` 指定相同运动条件的配置。没有配套配置时用内置亮度，`brightness_config` 为 `null`。可以用 `--brightness-mean`、`--brightness-std` 只覆盖亮度。报告给出实际采用的母分布、种子和运动内容标识。
+
+- 每个 ID 从非负截断高斯分布得到固定速率，负值重抽，不重调均值。数量为泊松抽样，时刻为曝光内有序的均匀随机样本，每个粒子在每次曝光内共享一条三维布朗桥。所有窗口记录都参与，包括后续不会进入光学计算的粒子。
+- `records` 是粒子和帧的记录数，`node_count` 是内部时刻总数，不是相机收到的光子数。`zero_node_records` 统计无内部节点的记录。`mean_to_midpoint_rms_um` 是曝光均值与两端坐标中点之差的 X、Y、Z 均方根，单位 µm，并非定位误差。空窗口的均值统计为 `null`。
+- 单粒子报告含起止位置、曝光平均 XYZ、速率和内部节点数。曝光均值按首尾和全部节点的不等时间间隔做梯形积分，不加积分余项；零节点时返回端点中点。这是时间均值的数值近似，不是发射坐标的算术均值。
+
+```python
+from pathlib import Path
+from simu_v2.archive import MotionArchive
+from simu_v2.exposure import ExposureSampler
+from simu_v2.sample import Brightness
+
+with MotionArchive(Path("motion.h5")) as archive:
+    sampler = ExposureSampler.from_archive(archive, Brightness())
+    for frame in archive:
+        result = sampler.means(frame)
+        print(result.index, result.zero_nodes, result.mean_xyz_um.shape)
+```
+
+`means(frame, consume=...)` 可将用于计算均值的同一批事件逐粒子交给后续成像。回调中的 `times_s` 相对本次曝光起点，`xyz_um` 是样品坐标；不含额外的起止节点。回调应即时消费，不跨帧保留事件数组。正式影片与均值联合归档属于工单 08。
 
 ## 随机流与验证
 

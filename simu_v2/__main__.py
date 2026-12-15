@@ -4,7 +4,7 @@ from importlib.util import find_spec
 import json
 from pathlib import Path
 
-from .controller import Experiment, inspect_motion
+from .controller import Experiment, inspect_exposure, inspect_motion
 from .view import gate_preview, preview
 
 
@@ -24,6 +24,7 @@ def main() -> None:
     mode.add_argument("--suggest-gates", action="store_true", help="Print the unvalidated tracking budget only")
     mode.add_argument("--generate-motion", action="store_true", help="Generate motion.h5 in a new --out directory")
     mode.add_argument("--inspect-motion", type=Path, help="Verify an archive read-only and show motion statistics")
+    mode.add_argument("--inspect-exposure", type=Path, help="Check full-window emission counts and time means")
     parser.add_argument("--frame", type=int, help="Inspect a single zero-based frame")
     parser.add_argument("--particle-id", type=int, help="Show one particle from the selected frame")
     parser.add_argument("--out", type=Path, help="Confirm a new directory (config only unless --generate-motion)")
@@ -47,21 +48,31 @@ def main() -> None:
     parser.add_argument("--link-um", type=float, help="Override the adjacent-frame distance in um")
     parser.add_argument("--gap-um", type=float, help="Override the distance across one missed frame in um")
     args = parser.parse_args()
-    if args.out is not None and (args.preview or args.suggest_out or args.suggest_gates or args.inspect_motion):
+    inspection = args.inspect_motion or args.inspect_exposure
+    if args.out is not None and (args.preview or args.suggest_out or args.suggest_gates or inspection):
         parser.error("--out cannot be combined with a read-only operation")
     if args.generate_motion and args.out is None:
         parser.error("--generate-motion requires --out; preview the name with --suggest-out first")
-    if args.inspect_motion is None and (args.frame is not None or args.particle_id is not None):
-        parser.error("--frame and --particle-id require --inspect-motion")
+    if inspection is None and (args.frame is not None or args.particle_id is not None):
+        parser.error("--frame and --particle-id require --inspect-motion or --inspect-exposure")
     missing = [name for name in ("numpy", "h5py") if find_spec(name) is None]
     if missing:
         parser.error(f"Missing CPU dependencies: {', '.join(missing)}. Install with python -m pip install .")
     try:
-        if args.inspect_motion is not None:
+        if inspection is not None:
+            allowed = {"inspect_motion", "inspect_exposure", "frame", "particle_id"}
+            if args.inspect_exposure:
+                allowed.update(("config", "brightness_mean", "brightness_std"))
             if any(value is not None and value is not False for key, value in vars(args).items()
-                   if key not in ("inspect_motion", "frame", "particle_id")):
-                parser.error("Archive inspection does not accept experiment overrides")
-            report = inspect_motion(args.inspect_motion, args.frame, args.particle_id)
+                   if key not in allowed):
+                parser.error("Archive inspection cannot override motion settings")
+            if args.inspect_exposure:
+                report = inspect_exposure(
+                    inspection, args.frame, args.particle_id, config=args.config,
+                    brightness_mean=args.brightness_mean, brightness_std=args.brightness_std,
+                )
+            else:
+                report = inspect_motion(inspection, args.frame, args.particle_id)
             print(json.dumps(report, indent=2, allow_nan=False))
             return
         experiment = Experiment.load(
