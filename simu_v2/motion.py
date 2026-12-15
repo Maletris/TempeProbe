@@ -23,6 +23,14 @@ class MotionFrame:
     start_xyz: XYZ
     end_xyz: XYZ
 
+    def check_continuity(self, previous: "MotionFrame", half: XYZ) -> None:
+        """Check the shared instant before reducing coordinates to float32."""
+        before = previous.ids[_inside(previous.end_xyz, half)]
+        after = self.ids[_inside(self.start_xyz, half)]
+        _, left, right = np.intersect1d(previous.ids, self.ids, return_indices=True)
+        if not np.array_equal(before, after) or not np.array_equal(previous.end_xyz[left], self.start_xyz[right]):
+            raise ValueError(f"Broken endpoint continuity at frame {self.index}")
+
 
 def motion_statistics(frames: Iterable[MotionFrame], span_um: XYZ, concentration: float) -> dict[str, object]:
     """Use all starts inside the window, including exits, to avoid survival bias."""
@@ -71,12 +79,12 @@ def _inside(xyz: XYZ, half: XYZ) -> NDArray[np.bool_]:
 
 
 def _first_arrivals(
-    streams: RandomStreams, previous_steps: list[float], step: float,
+    streams: RandomStreams, previous_sigmas_um: list[float], sigma_um: float,
     span: XYZ, concentration: float,
 ) -> tuple[XYZ, XYZ]:
     """Return (previous, current) for particles first inside at this endpoint."""
     half = span / 2
-    endpoint = len(previous_steps) + 1
+    endpoint = len(previous_sigmas_um) + 1
     batches = []
     for face in range(6):
         axis, side = divmod(face, 2)
@@ -84,17 +92,17 @@ def _first_arrivals(
         area = math.prod(np.delete(span, axis))
         # Integrating uniform starting density over a positive normal jump L
         # weights its density by L: Rayleigh jump, uniform crossing fraction.
-        count = rng.poisson(concentration * area * step / math.sqrt(2 * math.pi))
+        count = rng.poisson(concentration * area * sigma_um / math.sqrt(2 * math.pi))
         if not count:
             continue
-        length = rng.rayleigh(step, count)
+        length = rng.rayleigh(sigma_um, count)
         depth = length * rng.random(count)
         keep = depth < span[axis]
         length, depth = length[keep], depth[keep]
         sign = 1 if side else -1
         end = rng.random((len(depth), 3)) * span - half
         end[:, axis] = sign * (half[axis] - depth)
-        prior = end + step * rng.standard_normal(end.shape)
+        prior = end + sigma_um * rng.standard_normal(end.shape)
         prior[:, axis] = end[:, axis] + sign * length
         # A corner entry can be proposed from more than one face.
         outside_axes = np.count_nonzero((prior < -half) | (prior >= half), axis=1)
@@ -103,7 +111,7 @@ def _first_arrivals(
         # Reverse the actual sequence of unequal steps. Any earlier visit
         # belongs to a particle already simulated, even if currently outside.
         walk = prior
-        for sigma in reversed(previous_steps):
+        for sigma in reversed(previous_sigmas_um):
             if not len(walk):
                 break
             walk = walk + sigma * rng.standard_normal(walk.shape)
@@ -116,15 +124,15 @@ def _first_arrivals(
 
 
 def _advance(
-    start: XYZ, streams: RandomStreams, history: list[float], step: float,
+    start: XYZ, streams: RandomStreams, previous_sigmas_um: list[float], sigma_um: float,
     span: XYZ, concentration: float,
 ) -> tuple[XYZ, XYZ]:
     end = np.empty_like(start)
     for i in range(len(start)):
-        rng = streams.generator(Stream.MOTION, endpoint=len(history) + 1, particle_id=i)
-        end[i] = start[i] + step * rng.standard_normal(3)
-    prior, arrivals = _first_arrivals(streams, history, step, span, concentration)
-    history.append(step)
+        rng = streams.generator(Stream.MOTION, endpoint=len(previous_sigmas_um) + 1, particle_id=i)
+        end[i] = start[i] + sigma_um * rng.standard_normal(3)
+    prior, arrivals = _first_arrivals(streams, previous_sigmas_um, sigma_um, span, concentration)
+    previous_sigmas_um.append(sigma_um)
     return np.concatenate((start, prior)), np.concatenate((end, arrivals))
 
 
@@ -143,13 +151,13 @@ def motion_frames(scene: Scene, sample: Sample) -> Iterator[MotionFrame]:
     for i in range(n):
         current[i] = streams.generator(Stream.INITIAL_POSITION, particle_id=i).random(3)
     current = current * span - half
-    history: list[float] = []
-    exposure = math.sqrt(2 * sample.diffusion_um2_s * scene.exposure_s)
-    gap = math.sqrt(2 * sample.diffusion_um2_s * (scene.frame_interval_s - scene.exposure_s))
+    previous_sigmas_um: list[float] = []
+    exposure_sigma_um = math.sqrt(2 * sample.diffusion_um2_s * scene.exposure_s)
+    gap_sigma_um = math.sqrt(2 * sample.diffusion_um2_s * (scene.frame_interval_s - scene.exposure_s))
     for frame in range(scene.frame_count):
         start_s, end_s = times(frame, scene.frame_interval_s, scene.exposure_s)
-        if frame and gap:
-            _, current = _advance(current, streams, history, gap, span, sample.concentration_um3)
-        start, current = _advance(current, streams, history, exposure, span, sample.concentration_um3)
+        if frame and gap_sigma_um:
+            _, current = _advance(current, streams, previous_sigmas_um, gap_sigma_um, span, sample.concentration_um3)
+        start, current = _advance(current, streams, previous_sigmas_um, exposure_sigma_um, span, sample.concentration_um3)
         ids = np.flatnonzero(_inside(start, half) | _inside(current, half)).astype(np.int64)
         yield MotionFrame(frame, start_s, end_s, ids, start[ids], current[ids])

@@ -29,6 +29,9 @@ def test_read_only_roundtrip_by_frame_and_stream(tmp_path, concentration):
         assert archive.metadata["motion_span_um"] == [8, 10, 12]
         assert archive.metadata["coordinate_system"] == "sample_center_xyz_um"
         assert archive.metadata["diffusion_um2_s"] == exp.sample.diffusion_um2_s
+        assert archive.metadata["environment"]["numpy"] == np.__version__
+        assert archive.metadata["environment"]["h5py"] == h5py.__version__
+        assert archive.metadata["environment"]["python"]
         assert len(archive.content_id) == 64
         assert archive[4].index == 4
         with pytest.raises(IndexError):
@@ -138,3 +141,27 @@ def test_archive_gap_statistics_and_equal_time_continuity(tmp_path):
     frames[1].start_xyz[frames[1].ids == common[0], 0] += .5
     with pytest.raises(ValueError, match="continuity"):
         write_motion(tmp_path / "broken.h5", continuous.scene, continuous.sample, iter(frames))
+
+
+@pytest.mark.parametrize("change", ["missing", "new"])
+def test_shared_endpoint_requires_the_same_in_window_ids(tmp_path, change):
+    exp = Experiment(Scene(frame_count=2, motion_span_um=(8, 10, 12), fixed_concentration_um3=.2))
+    first, last = motion_frames(exp.scene, exp.sample)
+    if change == "missing":
+        keep = np.any(np.abs(last.start_xyz) >= [4, 5, 6], axis=1)
+        last = replace(last, ids=last.ids[keep], start_xyz=last.start_xyz[keep], end_xyz=last.end_xyz[keep])
+    else:
+        last = replace(last, ids=np.append(last.ids, 100000),
+                       start_xyz=np.vstack([last.start_xyz, np.zeros(3)]),
+                       end_xyz=np.vstack([last.end_xyz, np.zeros(3)]))
+    with pytest.raises(ValueError, match="continuity"):
+        write_motion(tmp_path / "broken.h5", exp.scene, exp.sample, [first, last])
+    assert not list(tmp_path.iterdir())
+
+
+def test_positive_gap_must_remain_representable_in_saved_timeline(tmp_path):
+    exp = Experiment(Scene(frame_count=20, exposure_s=.01, frame_interval_s=.010000000000000002,
+                           fixed_concentration_um3=0))
+    with pytest.raises(ValueError, match="timeline"):
+        exp.generate_motion(tmp_path / "invalid")
+    assert not (tmp_path / "invalid" / "motion.h5").exists()

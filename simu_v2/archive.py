@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import platform
 from tempfile import TemporaryDirectory
 from typing import Any
 
@@ -33,6 +34,10 @@ def _metadata(scene: Scene, sample: Sample) -> dict[str, Any]:
         "concentration_um3": float(sample.concentration_um3),
         "motion_span_um": list(map(float, sample.motion_span_um)),
         "rng": "PCG64", "stream_version": STREAM_VERSION,
+        "environment": {
+            "python": platform.python_version(), "numpy": np.__version__,
+            "h5py": h5py.__version__, "hdf5": h5py.version.hdf5_version,
+        },
         "sampling": "open; first arrival at distinct exposure starts and ends; either endpoint inside",
     }
 
@@ -51,7 +56,9 @@ def write_motion(path: Path, scene: Scene, sample: Sample, frames: Iterable[Moti
     n = scene.frame_count
     meta = json.dumps(_metadata(scene, sample), allow_nan=False, sort_keys=True)
     offsets = np.zeros(n + 1, dtype="<i8")
-    clock = np.empty((n, 2), dtype="<f8")
+    clock = np.array([times(i, scene.frame_interval_s, scene.exposure_s) for i in range(n)], dtype="<f8")
+    _check_times(clock, scene.frame_interval_s, scene.exposure_s)
+    half = np.asarray(sample.motion_span_um, dtype=float) / 2
     checksums = np.empty((n, 32), dtype="u1")
     with TemporaryDirectory(dir=path.parent, prefix=".motion-") as temp:
         staged = Path(temp) / path.name
@@ -64,33 +71,31 @@ def write_motion(path: Path, scene: Scene, sample: Sample, frames: Iterable[Moti
             count = written = 0
             previous = None
             for i, frame in enumerate(frames):
-                if i >= n or frame.index != i or (frame.start_s, frame.end_s) != times(
-                    i, scene.frame_interval_s, scene.exposure_s
-                ):
+                if i >= n or frame.index != i or (frame.start_s, frame.end_s) != tuple(clock[i]):
                     raise ValueError(f"Unexpected index or times at frame {i}")
                 if frame.ids.dtype.kind not in "iu":
                     raise ValueError(f"Non-integer particle IDs at frame {i}")
+                arrays = {
+                    "particle_id": np.ascontiguousarray(frame.ids, dtype="<i8"),
+                    "start_xyz": np.ascontiguousarray(frame.start_xyz, dtype="<f4"),
+                    "end_xyz": np.ascontiguousarray(frame.end_xyz, dtype="<f4"),
+                }
+                _validate_rows(i, arrays["particle_id"], arrays["start_xyz"], arrays["end_xyz"])
                 if previous is not None and scene.exposure_s == scene.frame_interval_s:
-                    _, left, right = np.intersect1d(previous.ids, frame.ids, return_indices=True)
-                    if not np.array_equal(previous.end_xyz[left], frame.start_xyz[right]):
-                        raise ValueError(f"Broken endpoint continuity at frame {i}")
+                    frame.check_continuity(previous, half)
                 previous = frame
-                arrays = [np.ascontiguousarray(values, dtype=dtype) for values, dtype in zip(
-                    (frame.ids, frame.start_xyz, frame.end_xyz), ROW_TYPES.values(), strict=True
-                )]
-                _validate_rows(i, *arrays)
                 stop = count + len(frame.ids)
-                for ds, data in zip(rows.values(), arrays, strict=True):
+                for name, data in arrays.items():
+                    ds = rows[name]
                     ds.resize(stop, axis=0)
                     if stop > count:
                         ds[count:stop] = data
-                clock[i] = frame.start_s, frame.end_s
                 offsets[i + 1] = count = stop
-                checksums[i] = np.frombuffer(_digest(*arrays), dtype="u1")
+                checksums[i] = np.frombuffer(_digest(arrays["particle_id"], arrays["start_xyz"], arrays["end_xyz"]),
+                                             dtype="u1")
                 written += 1
             if written != n:
                 raise ValueError(f"Incomplete motion archive: {written} of {n} frames")
-            _check_times(clock, scene.frame_interval_s, scene.exposure_s)
             h5.attrs["metadata"] = meta
             h5["offsets"], h5["times_s"], h5["sha256"] = offsets, clock, checksums
             content_id = _digest(meta.encode(), offsets, clock, checksums).hex()
@@ -112,6 +117,8 @@ def _check_times(clock: Any, period: float, exposure: float) -> None:
     if not 0 < exposure <= period or not np.isfinite(clock).all():
         raise ValueError("Invalid motion timing")
     for i, (start, end) in enumerate(clock):
+        if i and period > exposure and start <= clock[i - 1, 1]:
+            raise ValueError(f"Positive gap not representable in motion timeline at frame {i}")
         if end <= start or (start, end) != times(i, period, exposure):
             raise ValueError(f"Invalid motion timeline at frame {i}")
 
@@ -171,7 +178,9 @@ class MotionArchive:
         if not 0 <= index < len(self):
             raise IndexError(f"Frame index must be in [0, {len(self)})")
         start, stop = self._offsets[index:index + 2]
-        ids, first, last = (self._file[name][start:stop] for name in ROW_TYPES)
+        ids = self._file["particle_id"][start:stop]
+        first = self._file["start_xyz"][start:stop]
+        last = self._file["end_xyz"][start:stop]
         _validate_rows(index, ids, first, last)
         if _digest(ids, first, last) != self._checksums[index].tobytes():
             raise ValueError(f"Motion checksum mismatch at frame {index}")
