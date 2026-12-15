@@ -5,6 +5,7 @@ from hashlib import sha256
 from io import BytesIO
 import os
 from pathlib import Path
+from typing import Any
 import zlib
 
 import numpy as np
@@ -27,6 +28,7 @@ class RadialPSF:
     retention: FloatArray
     source: str
     sha256: str
+    aperture_um: float | None = None
     _inverse: RegularGridInterpolator = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -39,7 +41,7 @@ class RadialPSF:
 
     @property
     def support_um(self) -> float:
-        return float(self.radius_um.max())
+        return float(self.radius_um.max()) if self.aperture_um is None else self.aperture_um
 
     @property
     def radial_reversals(self) -> int:
@@ -94,3 +96,26 @@ def load_numerical(wavelength_nm: int = DEFAULT_PSF_NM, directory: Path | None =
     if digest != table.original_sha256 and psf.radial_reversals:
         raise ValueError("Nonmonotone R_uz in an unrecognized numerical PSF")
     return psf
+
+
+def load_psf(psf_nm: int | None = None, psf_dir: Path | None = None,
+             measured_psf: Path | None = None) -> tuple[RadialPSF, dict[str, Any]]:
+    if measured_psf is not None:
+        from .measured import load_measured
+
+        if psf_nm is not None or psf_dir is not None:
+            raise ValueError("Choose either a measured or a numerical PSF")
+        psf, info = load_measured(measured_psf)
+        info.update(kind="measured", source_unit="um")
+    else:
+        nm = DEFAULT_PSF_NM if psf_nm is None else psf_nm
+        psf = load_numerical(nm, psf_dir)
+        info = dict(kind="numerical", wavelength_nm=nm, na=TABLES[nm].na, source_unit="nm")
+    info.update(
+        source=psf.source, sha256=psf.sha256, support_um=psf.support_um,
+        z_min_um=float(psf.z_um[0]), z_max_um=float(psf.z_um[-1]),
+        z_layers=len(psf.z_um), probability_samples=len(psf.probability),
+        radial_reversals=psf.radial_reversals, interpolation="linear",
+        event_index="PCG64 event=0 plus original event word offset",
+    )
+    return psf, info

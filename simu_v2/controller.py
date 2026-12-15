@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .model import Scene, Tracking
-from .psf_tables import DEFAULT_PSF_NM, TABLES
 from .sample import Brightness, Medium, Particle, Sample
 from .streams import RandomStreams
 
@@ -211,7 +210,7 @@ def inspect_exposure(
 
 def inspect_optics(
     path: Path, frame: int | None = None, *, config: Path | None = None,
-    psf_nm: int = DEFAULT_PSF_NM, psf_dir: Path | None = None,
+    psf_nm: int | None = None, psf_dir: Path | None = None, measured_psf: Path | None = None,
     brightness_mean: float | None = None, brightness_std: float | None = None,
     fov_um: float | None = None, pixels: int | None = None, pixel_um: float | None = None,
     edge_margin_um: float | None = None,
@@ -219,14 +218,14 @@ def inspect_optics(
     """Inspect one optical budget per frame, without storing photon positions."""
     from .archive import MotionArchive
     from .optics import Optics
-    from .psf import load_numerical
+    from .psf import load_psf
 
     with MotionArchive(path) as archive:
         experiment, sampler, _ = _replay_inputs(
             path, archive, config, brightness_mean=brightness_mean, brightness_std=brightness_std,
             fov_um=fov_um, pixels=pixels, pixel_um=pixel_um, edge_margin_um=edge_margin_um,
         )
-        psf = load_numerical(psf_nm, psf_dir)
+        psf, info = load_psf(psf_nm, psf_dir, measured_psf)
         optics = Optics.from_scene(experiment.scene, psf)
         optics.region.check_coverage(archive.metadata["motion_span_um"])
         budgets = []
@@ -239,12 +238,6 @@ def inspect_optics(
             "camera": {**asdict(optics.camera), "pixel_um": optics.camera.pixel_um,
                        "center_xyz_um": [0, 0, 0]},
             "candidate": asdict(optics.region),
-            "psf": {
-                "source": psf.source, "sha256": psf.sha256, "wavelength_nm": psf_nm,
-                "na": TABLES[psf_nm].na, "source_unit": "nm", "support_um": psf.support_um,
-                "z_layers": len(psf.z_um), "probability_samples": len(psf.probability),
-                "radial_reversals": psf.radial_reversals, "interpolation": "linear",
-                "event_index": "PCG64 event=0 plus original event word offset",
-            },
+            "psf": info,
             "budgets": budgets,
         }

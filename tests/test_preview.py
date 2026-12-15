@@ -412,3 +412,25 @@ def test_optics_cli_checks_coverage_and_reports_read_only_frame_budgets(tmp_path
         assert cli(tmp_path, *inspect, *extra).returncode == 2
     assert cli(tmp_path, "--psf-nm", "680").returncode == 2
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+
+def test_measured_calibration_preview_and_optical_replay(tmp_path):
+    import numpy as np
+    import tifffile
+
+    tifffile.imwrite(tmp_path / "cal.tif", np.ones((3, 5, 5)), photometric="minisblack")
+    spec = dict(stack="cal.tif", center_xy=[2, 2], focus_index=1, index_base=0,
+                z_order="ascending", dxy_um=.1, dz_um=.4)
+    (tmp_path / "psf.json").write_text(json.dumps(spec))
+    flags = ["--measured-psf", "psf.json"]
+    preview = cli(tmp_path, "--inspect-psf", *flags)
+    assert preview.returncode == 0, preview.stderr
+    psf = json.loads(preview.stdout)
+    assert psf["retention_mode"] == "assumed_one" and psf["crop_loss"] == [.48] * 3
+    assert cli(tmp_path, "--inspect-psf", *flags, "--psf-nm", "584").returncode == 2
+    assert cli(tmp_path, "--generate-motion", "--frames", "2", "--fov-um", "4",
+               "--motion-span-um", "6", "6", "4", "--concentration-um3", "1", "--out", "a").returncode == 0
+    report = json.loads(cli(tmp_path, "--inspect-optics", "a/motion.h5", *flags).stdout)
+    assert report["psf"] == psf
+    assert report["candidate"] == {"side_um": 4.4, "z_min_um": -.4, "z_max_um": .4}
+    assert all(b["retained"] > 0 and b["rejected_radius"] == 0 for b in report["budgets"])

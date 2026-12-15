@@ -168,6 +168,25 @@ with MotionArchive(Path("motion.h5")) as archive:
     print(budget)
 ```
 
+## 实测 PSF 标定
+
+使用 `tifffile==2026.3.3` 读取单通道灰度 ZYX TIFF，配套 UTF-8 JSON 如下。`stack` 相对于 JSON 所在目录；XY 使用像素中心坐标，允许亚像素，Z 焦点必须是整数层。`index_base` 为 0 或 1，同时用于 XYZ；`z_order` 为 `ascending` 或 `descending`，表示文件层序相对物理 Z 的方向。标尺显式给出，单位 µm。
+
+```json
+{
+  "stack": "bead.tif", "dxy_um": 0.044, "dz_um": 0.05,
+  "center_xy": [51, 51], "focus_index": 31, "index_base": 1,
+  "z_order": "ascending", "background_adu": 100
+}
+```
+
+```powershell
+conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-psf --measured-psf bead.json
+conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-optics "$batch/motion.h5" --frame 0 --measured-psf bead.json
+```
+
+扣除指定常数背景（默认 0），负值置零。以中心至最近外围像素中心的距离为完整支撑半径，按半径累加像素能量，不再乘环周长。逆 CDF 在 4097 个等距概率上取样，沿概率和深度线性插值；保留径向形状，忽略角向不对称。报告按物理 Z 升序列出截取损失、圈内能量、半径分位及保留率。可选 `retention` 为按**原文件顺序**给出的每层绝对保留概率；省略时明确假设为 1，不用 ADU 总和或截取比例替代。表外一律拒绝。
+
 ## 随机流与验证
 
 `config.random_streams` 给出算法、规则版本及 17 种过程的固定编号与索引次序；快照中的规则与当前版本不一致会拒绝载入。主种子位于 `config.scene.seed`。默认使用 PCG64 和 SeedSequence，派生键依次为版本、过程编号、各无符号 64 位索引的低 32 位和高 32 位。只存规则，不存随机数数组。
