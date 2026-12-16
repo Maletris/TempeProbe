@@ -3,6 +3,7 @@ from decimal import Decimal, DecimalException
 from importlib.util import find_spec
 import json
 from pathlib import Path
+import sys
 
 from .controller import Experiment, inspect_exposure, inspect_motion, inspect_optics, replay_movie
 from .view import gate_preview, preview
@@ -16,6 +17,14 @@ def seconds(ms: str) -> float:
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] in {
+        "detect", "preview-detection", "filter-roi", "preview-roi", "link", "preview-links", "score-points", "score-links",
+        "diffusion", "temperature", "plot-distribution", "plot-temperature", "analyze-all", "pipeline",
+    }:
+        from .analysis_cli import main as analysis_main
+
+        analysis_main(sys.argv[1:])
+        return
     parser = ArgumentParser(prog="simu-v2", allow_abbrev=False,
                             description="Prepare, inspect and replay CPU microscopy experiments.")
     mode = parser.add_mutually_exclusive_group()
