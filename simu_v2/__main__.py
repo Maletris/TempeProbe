@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 
 from .controller import Experiment, inspect_exposure, inspect_motion, inspect_optics, replay_movie
-from .psf_tables import DEFAULT_PSF_NM, TABLES
 from .view import gate_preview, preview
 
 
@@ -33,9 +32,10 @@ def main() -> None:
     parser.add_argument("--replay", type=Path, help="Render a motion archive; requires --suggest-out or --out")
     parser.add_argument("--motion-id", help="Expected motion content ID for --replay")
     parser.add_argument("--measured-psf", type=Path, help="JSON calibration for a measured TIFF stack")
-    parser.add_argument("--psf-nm", type=int, choices=tuple(TABLES),
-                        help=f"Numerical PSF wavelength (default {DEFAULT_PSF_NM})")
-    parser.add_argument("--psf-dir", type=Path, help="Directory containing the original numerical PSF MAT files")
+    parser.add_argument("--psf-model", help="PSFGenerator diffraction model: GL (default), RW or BW")
+    parser.add_argument("--psf-na", type=float, help="Numerical aperture for PSFGenerator")
+    parser.add_argument("--psf-nm", type=float, help="Emission wavelength in nm for PSFGenerator")
+    parser.add_argument("--psf-dir", type=Path, help="Explicit legacy MAT directory, not used by PSFGenerator")
     parser.add_argument("--frame", type=int, help="Inspect a single zero-based frame")
     parser.add_argument("--particle-id", type=int, help="Show one particle from the selected frame")
     parser.add_argument("--out", type=Path, help="New directory for configuration, motion or movie")
@@ -62,7 +62,8 @@ def main() -> None:
     args = parser.parse_args()
     optical = args.inspect_optics or args.inspect_camera
     inspection = args.inspect_motion or args.inspect_exposure or optical
-    psf_options = {"psf_nm", "psf_dir", "measured_psf"}
+    psf_options = {"psf_nm", "psf_dir", "measured_psf", "psf_model", "psf_na"}
+    generator = {k: v for k, v in (("model", args.psf_model), ("na", args.psf_na)) if v is not None} or None
     supplied = {k for k, v in vars(args).items() if v is not None and v is not False}
     if args.verify_movie and supplied != {"verify_movie"}:
         parser.error("--verify-movie accepts only a movie directory")
@@ -88,7 +89,7 @@ def main() -> None:
     dependencies = ["numpy", "h5py"]
     if optical or args.inspect_psf or args.replay or args.verify_movie:
         dependencies.append("scipy")
-    if args.measured_psf or args.replay or args.verify_movie:
+    if optical or args.inspect_psf or args.replay or args.verify_movie:
         dependencies.append("tifffile")
     missing = [name for name in dependencies if find_spec(name) is None]
     if missing:
@@ -100,8 +101,8 @@ def main() -> None:
             print(json.dumps(verify_movie(args.verify_movie), indent=2, allow_nan=False))
             return
         if args.replay:
-            options = {key: vars(args)[key] for key in supplied & imaging_options}
-            result = replay_movie(args.replay, args.out, motion_id=args.motion_id, **options)
+            options = {key: vars(args)[key] for key in (supplied & imaging_options) - {"psf_model", "psf_na"}}
+            result = replay_movie(args.replay, args.out, motion_id=args.motion_id, generator=generator, **options)
             print(result["suggested_out"] if args.suggest_out else json.dumps(result, indent=2, allow_nan=False))
             return
         if args.inspect_psf:
@@ -109,7 +110,7 @@ def main() -> None:
 
             if supplied - psf_options - {"inspect_psf"}:
                 parser.error("--inspect-psf takes only PSF options")
-            _, info = load_psf(args.psf_nm, args.psf_dir, args.measured_psf)
+            _, info = load_psf(args.psf_nm, args.psf_dir, args.measured_psf, generator=generator)
             print(json.dumps(info, indent=2, allow_nan=False))
             return
         if inspection is not None:
@@ -125,7 +126,7 @@ def main() -> None:
             if optical:
                 report = inspect_optics(
                     inspection, args.frame, config=args.config, psf_nm=args.psf_nm, measured_psf=args.measured_psf,
-                    psf_dir=args.psf_dir, brightness_mean=args.brightness_mean,
+                    psf_dir=args.psf_dir, generator=generator, brightness_mean=args.brightness_mean,
                     brightness_std=args.brightness_std, fov_um=args.fov_um, pixels=args.pixels,
                     pixel_um=args.pixel_um, edge_margin_um=args.edge_margin_um,
                     with_camera=bool(args.inspect_camera), background_per_pixel_s=args.background_per_pixel_s,

@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from simu_v2.camera import PhotonCounter, readout
+from simu_v2.controller import Experiment
 from simu_v2.model import CameraField, EMCCD
 from simu_v2.streams import RandomStreams
 
@@ -47,12 +48,28 @@ def test_no_second_poisson_zero_input_and_quantization():
 def test_dark_current_and_cic_are_not_thinned_and_only_dark_scales_with_time():
     photons = np.zeros((200, 200), dtype=np.int64)
     streams = RandomStreams(29)
-    dark = replace(IDEAL, qe=0, background_qe=0, background_per_pixel_s=1000,
+    dark = replace(IDEAL, qe=0, background_per_pixel_s=1000,
                    dark_e_per_pixel_s=100, cic_e_per_pixel_frame=2)
     for t, expected in ((.01, 3), (.02, 4)):
         result = readout(photons, dark, t, streams, frame=4)
         assert result.input_e.mean() == pytest.approx(expected, abs=.06)
         assert result.input_e.var() == pytest.approx(expected, abs=.16)
+
+
+def test_one_qe_converts_both_signal_and_background_once():
+    photons = np.full((200, 200), 20, dtype=np.int64)
+    for qe in (0., .25, 1.):
+        camera = replace(IDEAL, qe=qe, background_per_pixel_s=1000)
+        result = readout(photons, camera, .01, RandomStreams(731), frame=0)
+        assert result.signal_e.mean() == pytest.approx(20 * qe, abs=.08)
+        assert (result.input_e - result.signal_e).mean() == pytest.approx(10 * qe, abs=.1)
+
+
+def test_old_qe_pair_is_read_only_when_unambiguous():
+    exp = Experiment.load({"camera": {"qe": .7, "background_qe": .7}})
+    assert exp.camera.qe == .7 and "background_qe" not in exp.settings()["camera"]
+    with pytest.raises(ValueError, match="background_qe"):
+        Experiment.load({"camera": {"qe": .7, "background_qe": .9}})
 
 
 def test_default_empty_field_before_rounding():
@@ -71,7 +88,7 @@ def test_fixed_rate_background_matches_poisson_quantiles(mean):
 
     streams = RandomStreams(793)
     sample = readout(np.zeros((10, 100), dtype=np.int64),
-                     replace(IDEAL, background_qe=1, background_per_pixel_s=mean), 1, streams, frame=4)
+                     replace(IDEAL, background_per_pixel_s=mean), 1, streams, frame=4)
     reference = poisson.ppf(streams.pixel_uniforms(Stream.BACKGROUND, 4, 0, 1000), mean)
     np.testing.assert_array_equal(sample.input_e.ravel(), reference)
 
@@ -93,7 +110,7 @@ def test_pixel_processes_are_stable_across_batches_and_unrelated_changes():
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"qe": -1}, {"qe": 1.1}, {"background_qe": 1.2}, {"background_per_pixel_s": -1},
+    {"qe": -1}, {"qe": 1.1}, {"qe": True}, {"background_per_pixel_s": -1},
     {"dark_e_per_pixel_s": -1}, {"cic_e_per_pixel_frame": -1}, {"em_gain": .5},
     {"read_noise_e": -1}, {"bias_adu": np.nan}, {"output_e_per_adu": 0},
 ])

@@ -175,6 +175,13 @@ class MotionArchive:
     def __len__(self) -> int:
         return int(self.metadata["frame_count"])
 
+    def motion_settings(self) -> dict[str, Any]:
+        """Scene fields fixed by the archived endpoints, excluding camera geometry."""
+        fields = ("seed", "frame_count", "frame_interval_s", "exposure_s", "temperature_c",
+                  "medium", "diameter_nm", "motion_span_um")
+        return {**{key: self.metadata[key] for key in fields},
+                "fixed_concentration_um3": self.metadata["concentration_um3"]}
+
     def check_compatible(self, scene: Scene, sample: Sample) -> None:
         """Compare motion inputs only, allowing a different camera or brightness."""
         expected = _metadata(scene, sample)

@@ -72,7 +72,7 @@ def readout(photons: NDArray[np.int64], camera: EMCCD, exposure_s: float, stream
         signal[lit] = binom.ppf(uniform(Stream.QE)[lit], photons[lit], camera.qe)
     electrons = signal.copy()
     for process, mean in (
-        (Stream.BACKGROUND, camera.background_per_pixel_s * exposure_s * camera.background_qe),
+        (Stream.BACKGROUND, camera.background_per_pixel_s * exposure_s * camera.qe),
         (Stream.DARK_CURRENT, camera.dark_e_per_pixel_s * exposure_s),
         (Stream.CIC, camera.cic_e_per_pixel_frame),
     ):

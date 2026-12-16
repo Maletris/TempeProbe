@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 import math
+from typing import ClassVar
 
 
 def finite(name: str, value: float) -> float:
@@ -67,6 +68,7 @@ class Medium:
 
 @dataclass(frozen=True)
 class Brightness:
+    relative_std: ClassVar[float] = .01
     distribution: str = "gaussian"
     mean: float = 100_000
     std: float = 1_000

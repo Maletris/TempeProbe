@@ -1,6 +1,60 @@
 # Simu_v2 · CPU 三维布朗运动与 EMCCD 影片重放
 
-提供物性与批次预览、连接距离预算、稳定随机流、三维运动端点归档、逐光子布朗桥、数值或实测 PSF、EMCCD 读出及影片重放。生成影片无需 Fiji 或旧版 Simu。当前阶段不执行检测、连接或温扫。
+提供物性与批次预览、连接距离预算、稳定随机流、三维运动端点归档、逐光子布朗桥、PSFGenerator 或实测 PSF、EMCCD 读出及影片重放。模拟光学使用本机 Fiji 的 PSF Generator 插件；实测栈和运动生成不依赖 Fiji。当前阶段不执行检测、连接或温扫。
+
+## 桌面仿真
+
+Windows 双击 [TempeProbe.cmd](TempeProbe.cmd)，或在 VS Code 中选 `Tempe` 解释器运行 [gui.py](gui.py)。也可以激活 Tempe 后执行 `python gui.py`。桌面版使用 PySide6 6.12.1 和 PySide6-Fluent-Widgets 1.11.3。新环境可在本目录执行 `conda run -n Tempe --no-capture-output python -m pip install -e '.[desktop]'`。仅使用命令行时不需要 Qt。
+
+右上角「软件设置」可修改 **Fiji 安装目录、默认配置目录和实验输出目录**。Fiji 选择包含 `plugins/PSF_Generator.jar`、`jars` 和捆绑 Java 的 `Fiji.app` 根目录。桌面版记住选择，不修改系统环境变量；恢复默认后使用 `FIJI_ROOT` 或本机默认位置。更换配置目录后从左侧选择要载入的文件，启动时优先读取该目录中的 `default.json`。
+
+- **新建仿真**：选择介质，填写温度、直径、三维浓度、运动窗口 XYZ、帧数、曝光秒数、帧周期和正方形视野边长。像素数来自模板。仅生成轨迹时不加载光学模型。
+- **光学与发光**：可选三种 PSFGenerator 模型或实测 Z 栈标定文件。模拟栈使用奇数层（至少 5 层），层间距默认 50 nm。平均亮度填正数，标准差自动取均值的 1%，这是沿用原默认比值的假设，并非实测标定。背景单位为每像素每秒光子数。零浓度可生成空场。
+- **配置文件**：打开、保存或另存 JSON，可从左侧切换配置目录；高级相机参数和随机种子沿用载入的配置，默认值不必手填。GUI 按 1% 重新计算亮度标准差，标准差不作为独立输入。影片快照仍保存实际使用的参数。
+- **实验记录**：底部选择实验根目录，左侧按批次列出运动档和影片。配置与结果目录分别保留最近 6 个位置，记录在用户本地应用数据目录，不写入实验档案。选择已有批次或影片，点「载入参数」复制设置，或点「轨迹重放」锁定物性和时序、沿用当前成像设置。旧 MAT 影片载入前会提示改用 PSFGenerator。
+- **运行**：PSF 预检、轨迹和影片生成在 Qt 后台线程执行。确认弹窗中的目标目录后才生成，旧目录不会覆盖。可取消任务，需等待当前 PSF 计算或一帧结束；已完成的运动档仍可复用，未完成影片不发布。
+
+操作图标使用 Fluent Widgets 图标库，分组图标来自 Lucide，许可见 [icons/LICENSE](simu_v2/icons/LICENSE)。
+
+## 命令行运行
+
+在 VS Code 中选择 `Tempe` 的 Python 解释器。修改 [configs/default.json](configs/default.json) 后，打开 [run.py](run.py)，点击「运行 Python 文件」。终端会显示生效参数、运动档和输出位置。按回车确认一次；输入其他文字或按 Ctrl+C 取消。没有菜单，不需要手动输入输出路径。也可以在本目录执行 `python run.py`。
+
+命令行模板可省略使用默认值的参数，运行后仍会把完整生效参数写入快照。仅填 `particle_intensity.mean` 时自动取 1% 的标准差；命令行仍接受显式的 `std`。
+
+| `mode` | 行为 |
+|---|---|
+| `simulate` | 默认。新建运动批次，生成 `motion.h5` 和第一部影片 `movie_001` |
+| `motion` | 只生成新运动批次，不加载 PSF |
+| `replay` | 使用已有运动档，在同一批次下新增 `movie_002`、`movie_003` 等 |
+| `preview` | 只预览新实验，不写文件、不等待确认 |
+
+模板默认 **10 帧**，便于首次检查；完整实验直接改 `scene.frame_count`。曝光时间和帧周期用秒。换模板时可改 `run.py` 顶部的 `CONFIG`，或传 `--config configs/另一份.json`。模板路径和 `runs` 始终相对于 `run.py`，不受 VS Code 工作目录影响。`python run.py --preview` 只读检查当前选定模式（包括重放）；`--suggest-out` 只打印目标目录。
+
+**相机视野**：`camera.fov_um` 是正方形视野边长，`camera.pixels` 是每边像素数。默认 50 × 50 µm、417 × 417 px，像素标尺自动计算为约 119.90 nm/px。它与样品运动窗口独立。兼容旧配置的 `scene.fov_um`、`scene.pixels`，同一个字段不能在两处重复填写。归档仍采用原有 `scene` 字段布局。
+
+**介质和随机种子**：`scene.medium` 可选 `water`（纯水）或 `cyclohexane`（环己烷）。默认不必填种子。同一环境和配置下默认沿用 `20261207`，新建目录不会自动产生独立随机样本。需要独立重复时，在 `scene` 中添加 `"seed": 42`，每次换一个非负整数。
+
+**复用轨迹**：只把 `mode` 改为 `replay`，默认按 `motion.h5` 的最后修改时间选最近一批，不按影片时间选择。`replay_batch` 是可选的运动批次名，需要锁定某一批时才在 `mode` 同级添加 `"replay_batch": "2026-12-15_25C_water_10ms_200nm"`。填 `latest` 等同于省略。确认前请检查显示的源档。物性、运动窗口、浓度、种子、帧数和时序始终继承自运动档；模板的视野、像素、亮度、PSF 和相机读出参数仍生效。需要修改运动条件时切回 `simulate`。
+
+**切换 PSF**：修改 `psf.model`，可选 `Gibson-Lanni`、`Richards-Wolf`、`Born-Wolf`（也接受 `GL`、`RW`、`BW`）。波长与 NA 独立设置，不再用波长选择预制表。使用实测栈时将整个 `psf` 节替换为 `{"measured": "bead.json"}`。标定文件相对于模板目录，栈路径相对于标定文件目录。
+
+```text
+runs/
+  2026-12-15_25C_water_10ms_200nm/
+    motion.h5
+    motion_config.json
+    movie_001/
+      config.json
+      exposure.h5
+      movie.tif
+    movie_002/
+      ...
+```
+
+新批次重名时追加 `_02`、`_03`。重放按现有最大纯数字编号加一，不填补空号，不改动 `movie_584nm` 等历史目录。已有 `config.json` 的旧运动批次仍可重放。每部影片的 `config.json` 记录该次实际生效的参数，之后修改模板不影响已保存的结果。如果成像失败但运动档已完成，可以指定该批次重放。
+
+下面的 `python -m simu_v2` 是原分阶段接口，仍使用不含 `$schema`、`mode`、`replay_batch`、`psf` 的实验配置，内置帧数仍为 1,000。
 
 ## 安装和只读预览
 
@@ -128,23 +182,43 @@ with MotionArchive(Path("motion.h5")) as archive:
 
 ## 光学核查
 
-读取外部 SMeagol 原表，不需要 MATLAB。默认取本机 `D:/Inbox/SMeagol_mat-master/SMeagol_mat-master` 的 `components/PSFdata`。也可设置 `SMEAGOL_ROOT` 指定项目根目录，或用优先级更高的 `--psf-dir` 直接指定存放 MAT 表的目录。原表不随仓库分发；缺表时光学命令报错，两个原表集成测试按缺失情况标记跳过。
+默认通过 Fiji 捆绑的 Java/Jython 无界面调用 EPFL Biomedical Imaging Group 的 PSF Generator (`PSFGenerator.computeImagePlus`)。`FIJI_ROOT` 指向 Fiji.app，默认 `D:/App/fiji-win64/Fiji.app`，需要其中的 `plugins/PSF_Generator.jar`。不需要 MATLAB 或 SMeagol 数据文件。插件缺失、返回错误模型、维度或强度异常时直接报错，不自动切换来源。版本以插件 SHA-256 记录。插件不随本仓库分发。
+
+```json
+{
+  "psf": {
+    "model": "Gibson-Lanni",
+    "wavelength_nm": 584,
+    "na": 1.4,
+    "immersion_ri": 1.515,
+    "sample_ri": 1.333,
+    "immersion_thickness_um": 150,
+    "particle_depth_nm": 0,
+    "size_xy": 257,
+    "size_z": 255,
+    "dxy_nm": 40,
+    "dz_nm": 50
+  }
+}
+```
+
+`GL` 是分层标量衍射模型，`RW` 是矢量衍射模型，`BW` 是标量衍射模型。三者共用发射波长、物镜 NA、浸液折射率以及 XY/Z 采样。只有 GL 使用 `sample_ri`、`immersion_thickness_um` 和 `particle_depth_nm`，后者是生成器的物点深度参数，不是每个粒子的运动坐标。当前仅接入这三种径向衍射模型。采用插件 `Good` 精度和 32 位线性强度。实际传给插件的参数在影片 `psf.plugin_properties` 中。
+
+`size_xy`、`size_z` 是 PSF 栈的横向边长和 Z 层数，均为不小于 5 的奇数，中央像素和中央层作为坐标零点，不随峰值移动。`dxy_nm`、`dz_nm` 是 PSF 采样间距，和相机像素标尺无关。每次预览或运行生成一次三维强度栈，并复用于所有帧；原始栈只在临时目录中转换。影片清单的 `psf.sha256` 取自原始 ZYX float32 强度值，不是插件文件哈希。
 
 ```powershell
 conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-optics "$batch/motion.h5" --frame 0
-conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-optics "$batch/motion.h5" --frame 0 --psf-nm 680
+conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-psf --psf-model RW --psf-nm 611 --psf-na 1.3
+conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-optics "$batch/motion.h5" --frame 0 --psf-model BW
 ```
 
 不指定帧号时逐帧核查全档。默认读取同目录配置；可用 `--config` 更换兼容配置，或只覆盖亮度、视野、标尺和分析余量。无配套配置时，时序、D、种子和运动窗口仍来自运动档，亮度和相机使用内置默认值。覆盖不足会在计算前报错。默认居中视野为 50 µm，标尺为 50/417 µm/px。
 
-| 数值表 | 支撑半径 | 默认候选边长 | 有效 Z |
-|---|---:|---:|---:|
-| `numericalPSF_GibsonLanni_584nm_NA14.mat`（默认） | 5.12 µm | 60.24 µm | ±6.35 µm |
-| `numericalPSF_GibsonLanni_680nm_NA149.mat` | 2.495 µm | 54.99 µm | ±6.35 µm |
+默认支撑半径 `(257−1)/2 × 40 nm = 5.12 µm`，候选边长 `50 + 2 × 5.12 = 60.24 µm`，Z 范围为 `±(255−1)/2 × 50 nm = ±6.35 µm`。修改栈尺寸或采样间距会改变范围，改变波长不自动改变范围。
 
-原表没有长度单位字段，按 SMeagol 格式将 `z` 和 `R_uz` 从 nm 转换为 µm。`PfiniteR` 是 Z 相关的有限支撑保留率；`u` 是条件逆径向表的概率轴。保留率沿 Z 线性插值，半径沿概率和 Z 双线性插值，不做样条外推。两份原始文件在焦面附近分别有 52、3 处局部半径回落，按 SHA-256 识别并原样保留，报告 `radial_reversals`；其他非单调表拒绝使用。
+仅概率采样参考 SMeagol。按物理半径累加每层内切圆内像素能量 `E(z)`，不重复乘环周长。采用相对保留率 `PfiniteR(z) = E(z) / max_z E(z)`，假设最强层保留率为 1；这是有限窗口近似，不是实机绝对收光效率，也不是旧 MAT 表的概率。各层再单独按 `E(z)` 归一化，按环面积在层内构造径向逆 CDF。每个表内事件先抽取保留判定，再用独立的均匀概率查半径、以均匀方位角计算 XY 偏移。保留率沿 Z 线性插值，半径沿概率和 Z 双线性插值，表外 Z 拒绝。实测栈的绝对保留率规则见下节。
 
-每个粒子只根据完整起点或完整终点判一次资格。候选 XY 左闭右开，Z 包含首末层。运动窗口的正 Z 边界本身不归档，必须严格高于 PSF 末层，因此两张原表要求居中运动窗口厚度大于 12.70 µm。逐帧 `budgets` 满足：
+每个粒子只根据完整起点或完整终点判一次资格。候选 XY 左闭右开，Z 包含首末层。运动窗口的正 Z 边界本身不归档，必须严格高于 PSF 末层，因此默认栈要求居中运动窗口厚度大于 12.70 µm。逐帧 `budgets` 满足：
 
 `nodes = ineligible_nodes + outside_z + rejected_radius + retained`
 
@@ -156,12 +230,13 @@ from simu_v2.archive import MotionArchive
 from simu_v2.controller import Experiment
 from simu_v2.exposure import ExposureSampler
 from simu_v2.optics import Optics
-from simu_v2.psf import load_numerical
+from simu_v2.psf import load_psf
 
 exp = Experiment.load(Path("config.json"))
 with MotionArchive(Path("motion.h5")) as archive:
     archive.check_compatible(exp.scene, exp.sample)
-    optics = Optics.from_scene(exp.scene, load_numerical(584))
+    psf, info = load_psf(generator={"model": "Richards-Wolf", "wavelength_nm": 584, "na": 1.4})
+    optics = Optics.from_scene(exp.scene, psf)
     optics.region.check_coverage(archive.metadata["motion_span_um"])
     sampler = ExposureSampler.from_archive(archive, exp.brightness)
     means, budget = optics.expose(archive[0], sampler, consume=lambda pid, xy: print(pid, xy[:2]))
@@ -198,14 +273,14 @@ conda run -n Tempe --no-capture-output python -m simu_v2 --inspect-camera "$batc
 ```json
 {
   "camera": {
-    "qe": 0.9, "background_qe": 0.9, "background_per_pixel_s": 500,
+    "qe": 0.9, "background_per_pixel_s": 500,
     "dark_e_per_pixel_s": 0.00025, "cic_e_per_pixel_frame": 0.005,
     "em_gain": 100, "read_noise_e": 50, "output_e_per_adu": 5, "bias_adu": 500
   }
 }
 ```
 
-列 X、行 Y，首像素中心为 `(-视野边长 + 像素尺寸)/2`，半像素分界处归入右侧或下一行。`retained = in_frame + outside_xy`。入框粒子光子只经一次二项 QE；背景光子速率乘曝光秒数和背景 QE 后做泊松采样。暗电流按秒、CIC 按帧独立产生输入电子。正输入按电子数作 Gamma 形状、EM 增益作尺度；增益 1 直通，零输入不倍增。叠加输出端高斯读噪，除转换系数并加偏置，再就近舍入（半值取偶）及 uint16 饱和。报告的均值和标准差在量化前计算。
+列 X、行 Y，首像素中心为 `(-视野边长 + 像素尺寸)/2`，半像素分界处归入右侧或下一行。`retained = in_frame + outside_xy`。颗粒光和背景光共用 `camera.qe`。入框粒子光子只经一次二项转换；背景光子速率乘曝光秒数和同一个 QE 后做泊松采样。暗电流按秒、CIC 按帧独立产生输入电子，不乘 QE。旧配置里 `background_qe` 与 `qe` 相同时自动合并，不同时需先确认要采用的统一 QE。正输入按电子数作 Gamma 形状、EM 增益作尺度；增益 1 直通，零输入不倍增。叠加输出端高斯读噪，除转换系数并加偏置，再就近舍入（半值取偶）及 uint16 饱和。报告的均值和标准差在量化前计算。
 
 默认参数为模拟假设，非实机标定。理想计数对照将 QE、增益及输出电子/ADU 设为 1，背景、暗电流、CIC、读噪、偏置设为 0。Python 的 `imaging.capture` 同时返回全窗口均值、像素光子数、电子及 ADU 结果。每过程按帧从 `pixel=0` 的 PCG64 序列取原始行主序像素对应的一个均匀分位；分块读出需传原图 `first_pixel`。
 
@@ -222,7 +297,7 @@ conda run -n Tempe --no-capture-output python -m simu_v2 @params --out "$movie"
 conda run -n Tempe --no-capture-output python -m simu_v2 --verify-movie "$movie"
 ```
 
-`--config` 可传与运动兼容的完整实验配置，或既有影片的 `config.json`。后一种用法核对影片配置摘要、运动身份与原 PSF 内容；显式指定新 `--psf-nm` 或 `--measured-psf` 可换表，此时不能单独用 `--psf-dir` 换目录。亮度、背景、相机视野和像素数可按命令行覆盖。修改其他相机参数时，将影片 JSON 内的 `config` 对象作为新实验配置输入，不要修改已发布的 JSON。无配套配置时使用运动档的物理和时序条件，成像用默认参数。换时序、温度、介质、粒径、浓度、运动窗口或运动种子需要重新生成运动。
+`--config` 可传与运动兼容的完整实验配置，或既有影片的 `config.json`。后一种用法核对影片配置摘要、运动身份与重新生成的 PSF，传 `--psf-model`、`--psf-nm` 或 `--psf-na` 可覆盖对应生成参数；`--measured-psf` 切换为实测栈。历史 MAT 影片请显式选新模型；`--psf-dir` 仅供旧分阶段命令显式读取历史 MAT，`run.py` 不走此入口。亮度、背景、相机视野和像素数可按命令行覆盖。修改其他相机参数时，将影片 JSON 内的 `config` 对象作为新实验配置输入，不要修改已发布的 JSON。无配套配置时使用运动档的物理和时序条件，成像用默认参数。换时序、温度、介质、粒径、浓度、运动窗口或运动种子需要重新生成运动。
 
 ```powershell
 $again = @("--replay", "$batch/motion.h5", "--config", "$movie/config.json", "--measured-psf", "bead.json")

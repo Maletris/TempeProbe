@@ -100,36 +100,6 @@ def test_z_cutoff_interpolation_and_unscreened_event_index(tmp_path):
     assert dark.propagate(xyz, rng, frame=2, particle_id=13).rejected_radius == 6
 
 
-@pytest.mark.parametrize("nm,support,p,quantiles,reversals", [
-    (584, 5.12, .50476963, [1.267845, 3.140126, 4.668833], 52),
-    (680, 2.495, .17291112, [.715619, 1.703688, 2.331742], 3),
-])
-def test_original_tables_at_last_layer(nm, support, p, quantiles, reversals):
-    try:
-        psf = load_numerical(nm)
-    except FileNotFoundError as exc:
-        pytest.skip(str(exc))
-    optics = Optics.from_scene(Scene(), psf)
-    assert psf.support_um == support and psf.radial_reversals == reversals
-    assert optics.region.side_um == 50 + 2 * support
-    assert (optics.region.z_min_um, optics.region.z_max_um) == (-6.35, 6.35)
-    # Independent reference quantiles in um from the original last MAT column.
-    # Six binomial standard errors for retention, six for each CDF ordinate and angle.
-    n = 120_000
-    xyz = np.tile([0., 0., 6.35], (n, 1))
-    result = optics.propagate(xyz, RandomStreams(731), frame=0, particle_id=1)
-    m = len(result.xy_um)
-    assert result.outside_z == 0 and m + result.rejected_radius == n
-    assert abs(m / n - p) < 6 * np.sqrt(p * (1 - p) / n)
-    radius = np.linalg.norm(result.xy_um, axis=1)
-    assert radius.max() <= support
-    for q, reference in zip([.1, .5, .9], quantiles, strict=True):
-        assert abs(np.mean(radius <= reference) - q) < 6 * np.sqrt(q * (1 - q) / m)
-    angles = np.arctan2(result.xy_um[:, 1], result.xy_um[:, 0])
-    bins = np.histogram(angles, bins=16, range=(-np.pi, np.pi))[0]
-    assert max(abs(bins - m / 16)) < 6 * np.sqrt(m * 15 / 256)
-
-
 def test_between_planes_retention_and_conditional_median(tmp_path):
     table(tmp_path)
     optics = Optics.from_scene(Scene(), load_numerical(584, tmp_path))

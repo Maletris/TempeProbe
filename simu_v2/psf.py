@@ -1,9 +1,8 @@
-"""Radial PSF data in micrometres and the SMeagol MAT file adapter."""
+"""Shared radial sampler inputs for PSFGenerator and measured stacks."""
 
 from dataclasses import dataclass, field
 from hashlib import sha256
 from io import BytesIO
-import os
 from pathlib import Path
 from typing import Any
 import zlib
@@ -48,16 +47,17 @@ class RadialPSF:
         return int(np.count_nonzero(np.diff(self.radius_um, axis=0) < 0))
 
 
-def load_numerical(wavelength_nm: int = DEFAULT_PSF_NM, directory: Path | None = None) -> RadialPSF:
-    if wavelength_nm not in TABLES:
-        raise ValueError(f"Expected a numerical PSF wavelength in {tuple(TABLES)} nm")
-    table = TABLES[wavelength_nm]
+def load_numerical(wavelength_nm: float = DEFAULT_PSF_NM, directory: Path | None = None) -> RadialPSF:
     if directory is None:
-        root = Path(os.environ.get("SMEAGOL_ROOT", "D:/Inbox/SMeagol_mat-master/SMeagol_mat-master"))
-        directory = root / "components" / "PSFdata"
+        from .generator import load_generated
+
+        return load_generated({"wavelength_nm": wavelength_nm})[0]
+    if wavelength_nm not in TABLES:
+        raise ValueError(f"Expected a legacy MAT wavelength in {tuple(TABLES)} nm")
+    table = TABLES[wavelength_nm]
     path = (directory / table.filename).resolve()
     if not path.is_file():
-        raise FileNotFoundError(f"Missing numerical PSF {path}; set SMEAGOL_ROOT or --psf-dir")
+        raise FileNotFoundError(f"Missing legacy PSF {path}; check --psf-dir")
     raw = path.read_bytes()
     digest = sha256(raw).hexdigest()
     try:
@@ -98,19 +98,30 @@ def load_numerical(wavelength_nm: int = DEFAULT_PSF_NM, directory: Path | None =
     return psf
 
 
-def load_psf(psf_nm: int | None = None, psf_dir: Path | None = None,
-             measured_psf: Path | None = None) -> tuple[RadialPSF, dict[str, Any]]:
+def load_psf(psf_nm: float | None = None, psf_dir: Path | None = None,
+             measured_psf: Path | None = None, *,
+             generator: dict[str, Any] | None = None,
+             fiji_root: Path | None = None) -> tuple[RadialPSF, dict[str, Any]]:
     if measured_psf is not None:
         from .measured import load_measured
 
-        if psf_nm is not None or psf_dir is not None:
+        if psf_nm is not None or psf_dir is not None or generator is not None:
             raise ValueError("Choose either a measured or a numerical PSF")
         psf, info = load_measured(measured_psf)
         info.update(kind="measured", source_unit="um")
-    else:
+    elif psf_dir is not None:
+        if generator is not None:
+            raise ValueError("PSFGenerator cannot be combined with legacy --psf-dir")
         nm = DEFAULT_PSF_NM if psf_nm is None else psf_nm
         psf = load_numerical(nm, psf_dir)
         info = dict(kind="numerical", wavelength_nm=nm, na=TABLES[nm].na, source_unit="nm")
+    else:
+        from .generator import load_generated
+
+        params = dict(generator or {})
+        if psf_nm is not None:
+            params["wavelength_nm"] = psf_nm
+        psf, info = load_generated(params, fiji_root=fiji_root)
     info.update(
         source=psf.source, sha256=psf.sha256, support_um=psf.support_um,
         z_min_um=float(psf.z_um[0]), z_max_um=float(psf.z_um[-1]),

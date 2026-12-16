@@ -71,7 +71,6 @@ class CameraField:
 @dataclass(frozen=True)
 class EMCCD:
     qe: float = .9
-    background_qe: float = .9
     background_per_pixel_s: float = 500
     dark_e_per_pixel_s: float = .00025
     cic_e_per_pixel_frame: float = .005
@@ -81,9 +80,8 @@ class EMCCD:
     bias_adu: float = 500
 
     def __post_init__(self) -> None:
-        for key in ("qe", "background_qe"):
-            if not 0 <= finite(key, getattr(self, key)) <= 1:
-                raise ValueError(f"{key} must be in [0, 1]")
+        if not 0 <= finite("qe", self.qe) <= 1:
+            raise ValueError("qe must be in [0, 1]")
         for key in ("background_per_pixel_s", "dark_e_per_pixel_s", "cic_e_per_pixel_frame", "read_noise_e"):
             if finite(key, getattr(self, key)) < 0:
                 raise ValueError(f"{key} must be nonnegative")

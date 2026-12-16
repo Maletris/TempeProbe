@@ -1,0 +1,54 @@
+{
+  "mode": "simulate",
+  "replay_batch": "latest",
+  "scene": {
+    "temperature_c": 25,
+    "medium": "water",
+    "diameter_nm": 200,
+    "fixed_concentration_um3": 0.025,
+    "motion_span_um": [100, 100, 40],
+    "frame_count": 10,
+    "exposure_s": 0.01,
+    "frame_interval_s": 0.01,
+    "seed": 20261207,
+    "fov_um": 50,
+    "pixels": 417,
+    "pixel_um": null
+  },
+  "particle_intensity": {
+    "distribution": "gaussian",
+    "mean": 100000,
+    "std": 1000
+  },
+  "psf": {
+    "model": "Gibson-Lanni",
+    "wavelength_nm": 584,
+    "na": 1.4,
+    "immersion_ri": 1.515,
+    "sample_ri": 1.333,
+    "immersion_thickness_um": 150,
+    "particle_depth_nm": 0,
+    "size_xy": 257,
+    "size_z": 255,
+    "dxy_nm": 40,
+    "dz_nm": 50
+  },
+  "camera": {
+    "qe": 0.9,
+    "background_qe": 0.9,
+    "background_per_pixel_s": 500,
+    "dark_e_per_pixel_s": 0.00025,
+    "cic_e_per_pixel_frame": 0.005,
+    "em_gain": 100,
+    "read_noise_e": 50,
+    "output_e_per_adu": 5,
+    "bias_adu": 500
+  },
+  "tracking": {
+    "edge_margin_um": 0.5,
+    "radius_um": 0.24,
+    "threshold": 500,
+    "link_um": null,
+    "gap_um": null
+  }
+}
